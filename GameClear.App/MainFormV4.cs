@@ -54,6 +54,7 @@ internal sealed class MainFormV4 : Form
     private readonly AppSettings _settings;
     private readonly SessionEngine _engine;
     private readonly SingleInstance _single;
+    private readonly HostProtectionContext _hostProtection;
     private readonly NotifyIcon _tray;
     private readonly ContextMenuStrip _menu;
     private readonly ToolStripMenuItem _menuToggle;
@@ -91,13 +92,14 @@ internal sealed class MainFormV4 : Form
 
     private sealed class HistoryRow { public DateTime Started; public int Programs; public int Recloses; }
 
-    internal MainFormV4(string[] args, SingleInstance single)
+    internal MainFormV4(string[] args, SingleInstance single, HostProtectionContext hostProtection)
     {
         _args = args;
         _single = single;
+        _hostProtection = hostProtection;
         _single.ShowRequested += OnShowExistingRequested;
         _settings = SettingsStore.Load();
-        _engine = new SessionEngine(_settings, applySystemTweaks: true);
+        _engine = new SessionEngine(_settings, applySystemTweaks: true, hostProtection);
         _engine.Changed += OnEngineChanged;
         AppPaths.Ensure();
         AutoScaleMode = AutoScaleMode.None;
@@ -238,7 +240,7 @@ internal sealed class MainFormV4 : Form
     {
         try
         {
-            _scan = ProcessScanner.Scan(_settings);
+            _scan = ProcessScanner.Scan(_settings, _hostProtection);
             _lastScanAt = DateTime.Now;
             _programScroll = Math.Clamp(_programScroll, 0, Math.Max(0, _scan.Programs.Count - VisibleProgramRows()));
             if (clearRestoreState) { _justRestored = false; _lastRestore = null; _restoredIds.Clear(); _notice = ""; }
@@ -294,7 +296,7 @@ internal sealed class MainFormV4 : Form
         {
             // Yield immediately so the button visibly enters its busy state.
             await Task.Yield();
-            var fresh = await Task.Run(() => ProcessScanner.Scan(_settings));
+            var fresh = await Task.Run(() => ProcessScanner.Scan(_settings, _hostProtection));
             _memory = await Task.Run(NativeMethods.ReadMemory);
             _gpu = await Task.Run(MetricsService.ReadGpu);
             // Keep the busy indication visible long enough to be unmistakable even on a fast machine.
@@ -746,7 +748,7 @@ internal sealed class MainFormV4 : Form
         else if (_hoverSettingsNav) Theme.FillRound(g, Theme.Hex("#29494A"), sr, 13);
         DrawNavIcon(g, 5, Theme.R(sr.X + 17, sr.Y + 12, 20, 20), sActive ? Mint : Theme.Hex("#B2CBC6"));
         Theme.DrawText(g, "设置", sActive ? FNavBold : FNav, sActive ? Ink : Theme.Hex("#B2CBC6"), Theme.R(sr.X + 48, sr.Y - 0.5f, 140, sr.Height), StringAlignment.Near, StringAlignment.Center, false, false);
-        Theme.DrawText(g, "v0.4.3", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "v0.4.4", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
     }
 
     private static void DrawNavIcon(Graphics g, int kind, RectangleF r, Color c)
@@ -1284,7 +1286,7 @@ internal sealed class MainFormV4 : Form
         PaintSmallButton(g, SettingsLogsRect, "打开日志文件夹", _hoverSettingsLogs);
         PaintSmallButton(g, SettingsDataRect, "打开数据目录", _hoverSettingsData);
         using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 646, card.Right - 24, 646);
-        Theme.DrawText(g, "清场 GameClear  v0.4.3", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "清场 GameClear  v0.4.4", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "本地运行 · 不上传数据 · 可随时手动解除限制", FSmall, Muted, Theme.R(card.X + 36, 695, 620, 22), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "程序设置保存在当前用户的本地应用数据目录", FSmall, Subtle, Theme.R(card.Right - 390, 680, 354, 24), StringAlignment.Far, StringAlignment.Center, false, true);
     }

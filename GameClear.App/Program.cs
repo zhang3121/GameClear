@@ -31,8 +31,25 @@ internal static class Program
                 SingleInstance.SignalExisting();
                 return;
             }
-            AppLog.Info($"GameClear v0.4.3 starting | admin={Elevation.IsAdministrator()} | dpiScale={Theme.Scale:0.###} | pid={Environment.ProcessId} | args={string.Join(" ", args)}");
-            Application.Run(new MainFormV4(args, single));
+            // Capture the launcher/automation host chain before UAC changes it.
+            // The normal instance persists it for the elevated handoff child.
+            HostProtectionContext hostContext;
+            if (elevatedHandoff)
+            {
+                hostContext = HostProtectionContext.LoadFresh() ?? HostProtectionContext.CaptureCurrent();
+                AppLog.Info("Elevated instance restoring inherited host protection: " + hostContext.Summary);
+            }
+            else
+            {
+                hostContext = HostProtectionContext.CaptureCurrent();
+                if (!Elevation.IsAdministrator())
+                {
+                    hostContext.Save();
+                    AppLog.Info("Captured host protection: " + hostContext.Summary);
+                }
+            }
+            AppLog.Info($"GameClear v0.4.4 starting | admin={Elevation.IsAdministrator()} | dpiScale={Theme.Scale:0.###} | pid={Environment.ProcessId} | args={string.Join(" ", args)}");
+            Application.Run(new MainFormV4(args, single, hostContext));
         }
         catch (Exception ex)
         {

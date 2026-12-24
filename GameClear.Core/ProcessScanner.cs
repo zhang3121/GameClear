@@ -81,9 +81,10 @@ public static class ProcessScanner
         public string? Path;
         public int SessionId;
         public int ParentPid;
+        public long StartTicksUtc;
     }
 
-    public static ScanSnapshot Scan(AppSettings settings)
+    public static ScanSnapshot Scan(AppSettings settings, HostProtectionContext? inheritedProtection = null)
     {
         var snapshot = new ScanSnapshot();
         var ownPids = NativeMethods.GetSelfAndAncestorPids();
@@ -103,10 +104,12 @@ public static class ProcessScanner
                 long priv = 0;
                 try { ws = p.WorkingSet64; } catch { }
                 try { priv = p.PrivateMemorySize64; } catch { }
+                long startTicks = 0;
+                try { startTicks = p.StartTime.ToUniversalTime().Ticks; } catch { }
                 string? path = null;
                 try { path = p.MainModule?.FileName; } catch { }
                 int parentPid = parentMap.TryGetValue(p.Id, out int ppid) ? ppid : 0;
-                raw.Add(new RawProcess { Pid = p.Id, Name = name, WorkingSet = ws, Private = priv, Path = path, SessionId = session, ParentPid = parentPid });
+                raw.Add(new RawProcess { Pid = p.Id, Name = name, WorkingSet = ws, Private = priv, Path = path, SessionId = session, ParentPid = parentPid, StartTicksUtc = startTicks });
             }
             catch
             {
@@ -121,6 +124,18 @@ public static class ProcessScanner
         // Self/ancestors, Windows, OEM/driver helpers, editors and children
         // physically installed inside an AI bundle are protected from selection.
         var protectedPids = new HashSet<int>(ownPids);
+        if (inheritedProtection != null)
+        {
+            var aliveInherited = inheritedProtection.GetAlivePids();
+            // Only protect an inherited PID when it still refers to the same process instance.
+            foreach (var r in raw)
+            {
+                var identity = inheritedProtection.Processes.FirstOrDefault(i => i.Pid == r.Pid);
+                if (identity == null) continue;
+                if (identity.StartTicksUtc != 0 && r.StartTicksUtc != 0 && identity.StartTicksUtc != r.StartTicksUtc) continue;
+                if (aliveInherited.Contains(r.Pid)) protectedPids.Add(r.Pid);
+            }
+        }
         foreach (var r in raw)
         {
             if (IsHardProtectedName(r.Name) || IsProtectedInstallPath(r.Path) || IsBundleOwnedPath(r.Path))

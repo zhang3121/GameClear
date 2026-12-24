@@ -21,6 +21,7 @@ public static class AppPaths
     public static string HistoryDirectory => Path.Combine(DataDirectory, "history");
     public static string SettingsFile => Path.Combine(DataDirectory, "settings.json");
     public static string SessionFile => Path.Combine(DataDirectory, "session.json");
+    public static string HostContextFile => Path.Combine(DataDirectory, "host-context.json");
     public static string LatestLogFile => Path.Combine(LogDirectory, "gameclear.log");
 
     public static void Ensure()

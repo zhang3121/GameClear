@@ -26,6 +26,7 @@ public sealed class SessionEngine : IDisposable
     private readonly object _gate = new();
     private readonly AppSettings _settings;
     private readonly bool _applySystemTweaks;
+    private readonly HostProtectionContext? _hostProtection;
     private readonly JsonSerializerOptions _json = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
     private System.Threading.Timer? _guardTimer;
     private int _guardBusy;
@@ -38,10 +39,11 @@ public sealed class SessionEngine : IDisposable
     public bool GuardRunning => _guardTimer != null && State == SessionState.Active;
     public event EventHandler? Changed;
 
-    public SessionEngine(AppSettings settings, bool applySystemTweaks = true)
+    public SessionEngine(AppSettings settings, bool applySystemTweaks = true, HostProtectionContext? hostProtection = null)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _applySystemTweaks = applySystemTweaks;
+        _hostProtection = hostProtection;
         LoadPendingJournal();
     }
 
@@ -357,50 +359,112 @@ public sealed class SessionEngine : IDisposable
     private (List<int> Pids, long FreedWorkingSet) TerminateNames(IEnumerable<string> names)
     {
         var protectedPids = NativeMethods.GetSelfAndAncestorPids();
+        if (_hostProtection != null) protectedPids.UnionWith(_hostProtection.GetAlivePids());
+        var normalized = names.Select(ProcessScanner.Normalize)
+            .Where(n => !string.IsNullOrWhiteSpace(n) && n.Length <= 200)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (normalized.Count == 0) return ([], 0);
+        var parentMap = NativeMethods.GetParentProcessIds();
         var pids = new List<int>();
         long freed = 0;
-        foreach (string rawName in names)
+
+        // Never kill a whole tree that contains this process, an ancestor, or an
+        // inherited host identity. Check this before touching any member.
+        bool touchesProtected = false;
+        foreach (int pid in protectedPids)
         {
-            string name = ProcessScanner.Normalize(rawName);
-            if (string.IsNullOrWhiteSpace(name) || name.Length > 200) continue;
-            Process[] processes;
-            try { processes = Process.GetProcessesByName(name); }
-            catch { continue; }
-            foreach (var p in processes)
+            int cursor = pid;
+            for (int depth = 0; depth < 64; depth++)
             {
+                if (!parentMap.TryGetValue(cursor, out int parent) || parent <= 0 || parent == cursor) break;
                 try
                 {
-                    if (protectedPids.Contains(p.Id) || p.Id <= 4) continue;
-                    if (p.HasExited) continue;
-                    long ws = 0;
-                    try { ws = p.WorkingSet64; } catch { }
-                    int pid = p.Id;
-                    try
+                    using var ancestor = Process.GetProcessById(parent);
+                    if (normalized.Contains(ProcessScanner.Normalize(ancestor.ProcessName)))
                     {
-                        p.Kill(entireProcessTree: true);
-                    }
-                    catch
-                    {
-                        // Access can change while the tree exits. Try the single process.
-                        try { p.Kill(); } catch { }
-                    }
-                    try { p.WaitForExit(700); } catch { }
-                    bool exited;
-                    try { exited = p.HasExited; } catch { exited = true; }
-                    if (exited)
-                    {
-                        pids.Add(pid);
-                        freed += ws;
+                        touchesProtected = true;
+                        break;
                     }
                 }
-                catch (Exception ex)
+                catch { }
+                cursor = parent;
+            }
+            if (touchesProtected) break;
+        }
+
+        var candidates = new Dictionary<int, long>();
+        foreach (var proc in Process.GetProcesses())
+        {
+            try
+            {
+                if (proc.Id <= 4) continue;
+                string name = ProcessScanner.Normalize(proc.ProcessName);
+                if (!normalized.Contains(name)) continue;
+                if (protectedPids.Contains(proc.Id)) { touchesProtected = true; continue; }
+                if (proc.HasExited) continue;
+                long ws = 0;
+                try { ws = proc.WorkingSet64; } catch { }
+                candidates[proc.Id] = ws;
+            }
+            catch { }
+            finally { proc.Dispose(); }
+        }
+        if (touchesProtected)
+        {
+            AppLog.Warn("Skipped closing a process group because it contains GameClear's host or a protected identity: " + string.Join(",", normalized));
+            return (pids, freed);
+        }
+        if (candidates.Count == 0) return (pids, freed);
+
+        // Build the descendant closure ourselves and kill only exact PIDs. This
+        // avoids Process.Kill(entireProcessTree:true), which blindly terminates
+        // every descendant including a protected controlling process.
+        var killSet = new HashSet<int>(candidates.Keys);
+        bool grew = true;
+        while (grew)
+        {
+            grew = false;
+            foreach (var pair in parentMap)
+            {
+                if (killSet.Contains(pair.Key) || protectedPids.Contains(pair.Key) || pair.Key <= 4) continue;
+                if (killSet.Contains(pair.Value))
                 {
-                    AppLog.Warn($"Could not close {name}: {ex.Message}");
+                    killSet.Add(pair.Key);
+                    grew = true;
                 }
-                finally
+            }
+        }
+        int Depth(int pid)
+        {
+            int d = 0, cursor = pid;
+            var seen = new HashSet<int>();
+            while (d < 64 && seen.Add(cursor) && parentMap.TryGetValue(cursor, out int parent) && parent > 0 && parent != cursor)
+            {
+                d++; cursor = parent;
+            }
+            return d;
+        }
+        foreach (int pid in killSet.OrderByDescending(Depth))
+        {
+            try
+            {
+                using var p = Process.GetProcessById(pid);
+                if (p.HasExited) continue;
+                long ws = 0;
+                try { ws = p.WorkingSet64; } catch { }
+                p.Kill();
+                try { p.WaitForExit(700); } catch { }
+                bool exited;
+                try { exited = p.HasExited; } catch { exited = true; }
+                if (exited)
                 {
-                    p.Dispose();
+                    pids.Add(pid);
+                    freed += ws;
                 }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn($"Could not close pid {pid}: {ex.Message}");
             }
         }
         return (pids, freed);

@@ -18,7 +18,9 @@ internal static class Program
         Console.OutputEncoding = Encoding.UTF8;
         if (args.Contains("--scan"))
         {
-            var scan = ProcessScanner.Scan(SettingsStore.Load());
+            var inherited = HostProtectionContext.LoadFresh();
+            if (inherited != null) Console.WriteLine("Inherited host protection: " + inherited.Summary);
+            var scan = ProcessScanner.Scan(SettingsStore.Load(), inherited);
             Console.WriteLine($"Selected {scan.SelectedCount} / {scan.Programs.Count} | working set {Format.Bytes(scan.SelectedMemory)} | total processes {scan.TotalProcessCount}");
             foreach (var p in scan.Programs)
                 Console.WriteLine($"{(p.Selected ? "AUTO " : "     ")} {p.DisplayName,-40} {Format.Bytes(p.WorkingSetBytes),9} {p.ProcessCount,3} proc  {p.Category,-10} {(p.IsKnown ? "" : "[" + p.ProcessName + "]")}");
@@ -40,9 +42,11 @@ internal static class Program
             Console.WriteLine("Dummy:    " + dummy);
             Console.WriteLine("Guard processes before test: " + CountDummy());
             TestPowerSnapshotReadOnly();
+            TestHostContextAndCatalog();
             TestStartGuardRestore(dummy);
             TestGuardCircuitBreaker(dummy);
             TestOneShotGuardDisabled(dummy);
+            TestInheritedHostProtection(dummy);
             TestCrashRecovery(dummy);
             Console.WriteLine();
             Console.WriteLine($"RESULT: {_passed} passed, {_failed} failed");
@@ -66,6 +70,63 @@ internal static class Program
         Check(snap.OriginalSchemeGuid.Length == 36, "power scheme GUID can be read");
         Check(snap.RegistryValues.Count == 2, "Game Mode registry values can be snapshotted");
         Console.WriteLine("  Current scheme: " + snap.OriginalSchemeName + " (" + snap.OriginalSchemeGuid + ")");
+    }
+
+    private static void TestHostContextAndCatalog()
+    {
+        Console.WriteLine();
+        Console.WriteLine("[0] Launcher-host context & safe default catalog");
+        var ctx = HostProtectionContext.CaptureCurrent();
+        Check(ctx.Processes.Any(p => p.Pid == Environment.ProcessId), "captured context includes current controller");
+        Check(ctx.Processes.Count >= 2, "captured context includes launcher ancestors");
+        ctx.Save();
+        var loaded = HostProtectionContext.LoadFresh();
+        Check(loaded != null && loaded!.Processes.Any(p => p.Pid == Environment.ProcessId), "elevated child can reload fresh inherited host identities");
+        var wb = Catalog.All.Single(c => c.Id == "workbuddy");
+        var ds = Catalog.All.Single(c => c.Id == "deepseek_harness");
+        Check(!wb.AutoClean && !ds.AutoClean, "AI/work assistants are opt-in, never auto-cleared");
+        Check(!wb.Guard && !ds.Guard, "AI/work assistants are not placed behind the respawn guard");
+        Check(Catalog.All.Single(c => c.Id == "ds_emulator").AutoClean, "emulator remains an explicit automatic clear target");
+        Console.WriteLine("  Captured chain: " + ctx.Summary);
+    }
+
+    private static void TestInheritedHostProtection(string dummy)
+    {
+        Console.WriteLine();
+        Console.WriteLine("[5] Inherited host identity is never a clear target");
+        var launched = StartDummy(dummy);
+        Check(WaitUntil(() => launched != null && CountDummy() >= 1, 3000), "controlled dummy running as simulated host");
+        Process? hostProc = null;
+        try
+        {
+            hostProc = Process.GetProcessesByName(DummyName).FirstOrDefault();
+            if (hostProc == null) { Check(false, "could not inspect simulated host"); return; }
+            var context = new HostProtectionContext
+            {
+                OriginalPid = hostProc.Id,
+                CapturedUtc = DateTime.UtcNow,
+                Processes = [new ProtectedProcessIdentity { Pid = hostProc.Id, Name = DummyName, StartTicksUtc = hostProc.StartTime.ToUniversalTime().Ticks }]
+            };
+            var settings = new AppSettings { GuardRespawns = true };
+            using var engine = new SessionEngine(settings, applySystemTweaks: false, hostProtection: context);
+            var info = new ProgramInfo
+            {
+                Id = "selftest-protected-host", DisplayName = "模拟宿主", ProcessNames = [DummyName],
+                ProcessName = DummyName, RelaunchProcess = DummyName, RelaunchPath = dummy,
+                Selected = true, Guard = true, Relaunch = true, WorkingSetBytes = 1
+            };
+            var started = engine.Start([info]);
+            Thread.Sleep(1200);
+            Check(CountDummy() >= 1, "protected host process is still alive");
+            Check(started.ProcessesClosed == 0 && engine.Journal!.Programs[0].KilledCount == 0, "engine refused to close a bundle containing the inherited host");
+            Check(engine.Journal!.BlockedRespawns == 0, "guard did not fight the protected host");
+            engine.Restore();
+        }
+        finally
+        {
+            hostProc?.Dispose();
+            CleanupDummies();
+        }
     }
 
     private static void TestStartGuardRestore(string dummy)

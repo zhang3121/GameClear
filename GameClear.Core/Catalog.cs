@@ -1,9 +1,10 @@
 namespace GameClear.Core;
 
 /// <summary>
-/// Curated clear-out list. Large non-game AI assistants and the emulator are
-/// included by default; automatically restarting services/overlays are never
-/// put behind the respawn guard.
+/// Curated clear-out list. Consumer background apps and the emulator are
+/// included by default. Work/AI assistants are opt-in because killing them may
+/// interrupt active work or a hosting automation environment. Service-backed
+/// and self-restarting programs are never put behind the respawn guard.
 /// </summary>
 public static class Catalog
 {
@@ -29,13 +30,13 @@ public static class Catalog
             Auto("kugou", "酷狗音乐", ["kugou"], "影音娱乐", "关闭酷狗音乐及后台播放组件。", "低", "酷", "#6EA8FF", "kugou"),
             Auto("baidunetdisk", "百度网盘", ["baidunetdisk", "baidunetdiskhost"], "下载云盘", "关闭百度网盘，暂停上传、下载与后台同步。", "中", "盘", "#7BA7FF", "baidunetdisk"),
             Auto("thunder", "迅雷", ["thunder", "thunderstart"], "下载云盘", "关闭迅雷，暂停正在进行的下载任务。", "中", "迅", "#45B7FF", "thunder"),
-            Auto("workbuddy", "WorkBuddy（工作助手）", ["workbuddy"], "工作助手", "关闭 WorkBuddy 的 9 个进程及其子进程，可释放约 2.5 GB 私有提交。会退出当前助手任务，解除后会尝试重新打开 WorkBuddy。", "高", "W", "#6FE3D2", "workbuddy"),
-            Auto("deepseek_harness", "DeepSeek Harness（AI 助手）", ["deepseek harness"], "工作助手", "关闭 DeepSeek Harness 的全部进程，可释放约 1 GB 物理内存。会中断当前对话或任务；解除后会尝试重新打开。若它正是启动清场的宿主，则整组自动保留。", "高", "深", "#62E4CF", "deepseek harness"),
             Auto("ds_emulator", "安卓模拟器（VBoxHeadless / GLEmulator）", ["vboxheadless", "glemulator", "glevboxsvc"], "安卓模拟器", "实测本机该模拟器占用约 2 GB 专用显存和约 7 GB 提交内存，是最大的可清理对象。会强制结束虚拟机，未保存的手游进度可能丢失，解除后不自动重启。", "高", "模", "#FFC857", "", guard: false),
         };
 
         // Useful during a game, service-backed, or automatically restarted: opt-in
         // close-once only. They are deliberately excluded from the respawn guard.
+        list.Add(Optional("workbuddy", "WorkBuddy（工作助手）", ["workbuddy"], "工作助手", "关闭 WorkBuddy 及其子进程可释放大量私有提交。会退出当前助手任务，解除后会尝试重新打开 WorkBuddy；默认不勾选，由你决定是否清场。", "高", "W", "#6FE3D2", "workbuddy", guard: false));
+        list.Add(Optional("deepseek_harness", "DeepSeek Harness（AI 助手）", ["deepseek harness"], "工作助手", "关闭 DeepSeek Harness 的全部进程会中断当前对话或任务，解除后会尝试重新打开。它可能是桌面自动化或其他程序的宿主，因此默认不勾选；若它是启动清场的宿主则整组受保护。", "高", "深", "#62E4CF", "deepseek harness", guard: false));
         list.Add(Optional("obs", "OBS Studio", ["obs64", "obs32"], "直播录制", "仅在你不直播、不录制时勾选；关闭会中断正在进行的直播或录制。", "高", "OBS", "#B68CFF", "obs64", guard: false));
         list.Add(Optional("ldplayer", "雷电模拟器", ["dnplayer", "ld9boxheadless", "ldvboxheadless", "ldplayer"], "安卓模拟器", "会结束模拟器及正在运行的手游；未保存的进度可能丢失。只关闭一次，不持续屏蔽。", "高", "雷", "#FFC857", "dnplayer", guard: false));
         list.Add(Optional("todesk", "ToDesk 远程控制", ["todesk", "todesk_service", "todesk_session"], "远控与串流", "仅在本地游戏且不需要远控时勾选；可能断开远程连接。受系统服务拉起，只尝试关闭一次，不持续屏蔽。", "高", "远", "#A9B7D0", "todesk", guard: false));
