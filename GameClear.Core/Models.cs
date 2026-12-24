@@ -40,6 +40,7 @@ public sealed class ProgramInfo
     public string RelaunchPath { get; set; } = "";
     public bool Selected { get; set; }
     public bool Locked { get; set; }
+    public string LockReason { get; set; } = "";
     public long WorkingSetBytes { get; set; }
     public long PrivateBytes { get; set; }
     public int ProcessCount { get; set; }

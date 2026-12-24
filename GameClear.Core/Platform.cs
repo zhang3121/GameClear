@@ -57,7 +57,7 @@ public static class AppLog
 
 public static class SettingsStore
 {
-    public const int CurrentSchemaVersion = 3;
+    public const int CurrentSchemaVersion = 4;
     private static readonly JsonSerializerOptions Options = new()
     {
         WriteIndented = true,
@@ -78,7 +78,7 @@ public static class SettingsStore
                     loaded.EnabledOptionalIds = new HashSet<string>(loaded.EnabledOptionalIds ?? [], StringComparer.OrdinalIgnoreCase);
                     if (loaded.SchemaVersion is null or < CurrentSchemaVersion)
                     {
-                        MigrateToV2(loaded);
+                        Migrate(loaded);
                     }
                     return loaded;
                 }
@@ -108,11 +108,11 @@ public static class SettingsStore
     }
 
     /// <summary>
-    /// v0.1 treated OEM helpers, shell helpers and unknown user-session services
-    /// as disposable. v0.2 protects those and retires stale per-process opt-outs
-    /// and its acknowledgement so the user sees the new, narrower list.
+    /// Older releases auto-selected a curated list. Schema 4 switches to explicit
+    /// manual selection: keep only programs the user explicitly opted into and
+    /// require fresh confirmation of the resulting plan.
     /// </summary>
-    private static void MigrateToV2(AppSettings old)
+    private static void Migrate(AppSettings old)
     {
         old.SchemaVersion = CurrentSchemaVersion;
         old.MinimizeToTrayHintShown = false;
@@ -124,8 +124,11 @@ public static class SettingsStore
         old.EnabledOptionalIds.Remove("manual:systraycomponent");
         old.EnabledOptionalIds.Remove("manual:backgrounddownload");
         old.EnabledOptionalIds.Remove("manual:wpscloudsvr");
+        old.DisabledAutoIds.Clear();
+        var explicitlySelectable = Catalog.All.Where(c => !c.AutoClean).Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        old.EnabledOptionalIds.RemoveWhere(id => !explicitlySelectable.Contains(id));
         old.AcknowledgedSignature = "";
-        AppLog.Warn("Settings migrated to schema v3: stale entries removed and the new taskbar/tray hint will be shown once");
+        AppLog.Warn("Settings migrated to schema v4: manual selection enabled; only explicit opt-ins are kept");
         Save(old);
     }
 }

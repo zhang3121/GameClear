@@ -48,7 +48,7 @@ internal static class Program
                     AppLog.Info("Captured host protection: " + hostContext.Summary);
                 }
             }
-            AppLog.Info($"GameClear v0.4.4 starting | admin={Elevation.IsAdministrator()} | dpiScale={Theme.Scale:0.###} | pid={Environment.ProcessId} | args={string.Join(" ", args)}");
+            AppLog.Info($"GameClear v0.5.0 starting | admin={Elevation.IsAdministrator()} | dpiScale={Theme.Scale:0.###} | pid={Environment.ProcessId} | args={string.Join(" ", args)}");
             Application.Run(new MainFormV4(args, single, hostContext));
         }
         catch (Exception ex)

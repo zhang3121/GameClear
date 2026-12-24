@@ -253,10 +253,9 @@ internal sealed class MainFormV4 : Form
 
     private void ToggleProgram(ProgramInfo p)
     {
-        if (!CanEdit) return;
+        if (!CanEdit || p.Locked) return;
         p.Selected = !p.Selected;
-        if (p.AutoClean) { if (p.Selected) _settings.DisabledAutoIds.Remove(p.Id); else _settings.DisabledAutoIds.Add(p.Id); }
-        else { if (p.Selected) _settings.EnabledOptionalIds.Add(p.Id); else _settings.EnabledOptionalIds.Remove(p.Id); }
+        if (p.Selected) _settings.EnabledOptionalIds.Add(p.Id); else _settings.EnabledOptionalIds.Remove(p.Id);
         SettingsStore.Save(_settings);
         _justRestored = false; _notice = ""; _noticeIsError = false; _refreshFeedback = "";
         AppLog.Info($"Selection changed: {p.Id} selected={p.Selected}");
@@ -354,7 +353,7 @@ internal sealed class MainFormV4 : Form
                 long footprint = p.PrivateBytes > 0 ? p.PrivateBytes : p.WorkingSetBytes;
                 return $"  ·  {p.DisplayName}    {Format.Bytes(footprint)}{(p.Guard ? "" : "    [只关一次]")}";
             }));
-            string message = $"本次将强制关闭以下 {selected.Count} 个程序（数字为私有提交内存）：\n\n{lines}\n\n未保存的标签页、文档、聊天、AI 任务或模拟器进度可能丢失。标为“只关一次”的服务/覆盖层/模拟器类程序如果自动重启，不会被反复结束。解除后会尝试重新打开普通应用，但不会恢复未保存内容。";
+            string message = $"本次将强制关闭以下 {selected.Count} 个程序（数字为私有提交内存）：\n\n{lines}\n\n未保存的标签页、文档、聊天或模拟器进度可能丢失。标为“只关一次”的服务/覆盖层类程序如果自动重启，不会被反复结束。解除限制只会停止守卫并还原系统设置，不会自动打开任何被关闭的程序；需要时请由你手动启动。";
             using var dialog = new DarkDialog("开始前，请确认本次清场", message, "开始清场", "取消");
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
             _settings.AcknowledgedSignature = signature;
@@ -411,8 +410,8 @@ internal sealed class MainFormV4 : Form
             try { _powerName = PowerManager.QueryActiveScheme().Name; } catch { }
             if (_tray.Visible)
             {
-                _tray.BalloonTipTitle = "清场已解除，已恢复正常";
-                _tray.BalloonTipText = result.FailedToReopen.Count > 0 ? $"系统设置已还原；{result.FailedToReopen.Count} 个程序需要你手动打开。" : $"系统设置已还原，已重新打开 {result.Reopened.Count} 个程序。";
+                _tray.BalloonTipTitle = "清场已解除，系统设置已恢复";
+                _tray.BalloonTipText = "守卫已停止，电源方案与游戏模式已还原。被关闭的程序不会自动打开，需要时请自行启动。";
                 _tray.ShowBalloonTip(2300);
             }
         }
@@ -425,7 +424,7 @@ internal sealed class MainFormV4 : Form
         if (_busy || _engine.PendingRecovery == null) return;
         var pending = _engine.PendingRecovery;
         string time = pending.StartedUtc.ToLocalTime().ToString("MM-dd HH:mm");
-        string msg = $"上次游戏会话（{time} 开启）没有正常解除，系统可能仍在用当时的游戏设置。\n\n现在恢复原来的电源方案和游戏模式，并尝试重新打开记录在案的 {pending.Programs.Count(p => p.KilledCount > 0 && p.Relaunch)} 个程序吗？";
+        string msg = $"上次游戏会话（{time} 开启）没有正常解除，系统可能仍在用当时的游戏设置。\n\n现在停止守卫、恢复原来的电源方案和游戏模式吗？恢复只还原系统设置，不会自动打开之前关闭的程序。";
         using var dialog = new DarkDialog("发现未解除的游戏会话", msg, "立即恢复", "稍后");
         if (dialog.ShowDialog(this) != DialogResult.OK) { Invalidate(); return; }
         if (!Elevation.IsAdministrator())
@@ -596,6 +595,7 @@ internal sealed class MainFormV4 : Form
         bool hhl = _page == Page.History && Hit(HistoryLogsRect, x, y), hhd = _page == Page.History && Hit(HistoryDataRect, x, y);
         bool hsl = _page == Page.Settings && Hit(SettingsLogsRect, x, y), hsd = _page == Page.Settings && Hit(SettingsDataRect, x, y), hsg = _page == Page.Settings && Hit(SettingsGuardRow(), x, y) && CanEdit;
         int hrw = _refreshing ? -1 : ProgramIndexAt(x, y);
+        if (hrw >= 0 && _scan.Programs[hrw].Locked) hrw = -1;
         bool changed = nav != _hoverNav || hc != _hoverClose || hm != _hoverMin || hx != _hoverMax || hn != _hoverNotify || hs != _hoverSettingsNav || ha != _hoverAction || hg != _hoverGuard || hv != _hoverViewAll || hr != _hoverRefresh || hhl != _hoverHistoryLogs || hhd != _hoverHistoryData || hsl != _hoverSettingsLogs || hsd != _hoverSettingsData || hsg != _hoverSettingsGuard || hrw != _hoverRow;
         _hoverNav = nav; _hoverClose = hc; _hoverMin = hm; _hoverMax = hx; _hoverNotify = hn; _hoverSettingsNav = hs; _hoverAction = ha; _hoverGuard = hg || hsg; _hoverViewAll = hv; _hoverRefresh = hr; _hoverHistoryLogs = hhl; _hoverHistoryData = hhd; _hoverSettingsLogs = hsl; _hoverSettingsData = hsd; _hoverSettingsGuard = hsg; _hoverRow = hrw;
         Cursor = (nav >= 0 || hc || hm || hx || hn || hs || ha || hg || hv || hr || hhl || hhd || hsl || hsd || hsg || hrw >= 0) ? Cursors.Hand : Cursors.Default;
@@ -748,7 +748,7 @@ internal sealed class MainFormV4 : Form
         else if (_hoverSettingsNav) Theme.FillRound(g, Theme.Hex("#29494A"), sr, 13);
         DrawNavIcon(g, 5, Theme.R(sr.X + 17, sr.Y + 12, 20, 20), sActive ? Mint : Theme.Hex("#B2CBC6"));
         Theme.DrawText(g, "设置", sActive ? FNavBold : FNav, sActive ? Ink : Theme.Hex("#B2CBC6"), Theme.R(sr.X + 48, sr.Y - 0.5f, 140, sr.Height), StringAlignment.Near, StringAlignment.Center, false, false);
-        Theme.DrawText(g, "v0.4.4", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "v0.5.0", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
     }
 
     private static void DrawNavIcon(Graphics g, int kind, RectangleF r, Color c)
@@ -837,7 +837,7 @@ internal sealed class MainFormV4 : Form
         if (_busy)
         {
             bool restoring = _busyLabel.Contains("解除");
-            return (restoring ? "正在解除…" : "正在清场…", restoring ? "还原系统设置，并重新打开被关闭的普通程序。" : "关闭已选程序，把内存和显存留给游戏。", _busyLabel, PrimaryVisualMode.Busy, Theme.Hex("#80B8FF"));
+            return (restoring ? "正在解除…" : "正在清场…", restoring ? "停止守卫并还原系统设置，不会自动打开任何程序。" : "关闭你勾选的程序，把内存和显存留给游戏。", _busyLabel, PrimaryVisualMode.Busy, Theme.Hex("#80B8FF"));
         }
         if (_engine.State == SessionState.Active && _engine.Journal != null)
         {
@@ -849,13 +849,12 @@ internal sealed class MainFormV4 : Form
         if (_engine.PendingRecovery != null) return ("等待恢复会话", "上次游戏模式尚未解除，系统可能仍处于当时的设置。", "恢复上次会话", PrimaryVisualMode.Active, Orange);
         if (_justRestored && _lastRestore != null)
         {
-            string d = _lastRestore.Error != null ? "系统设置已还原，但重开程序时出现异常。"
-                : !_lastRestore.SettingsRestored ? "程序恢复已完成，但部分系统设置未能还原。"
-                : _lastRestore.FailedToReopen.Count > 0 ? $"系统设置已还原，重新打开了 {_lastRestore.Reopened.Count} 个；{_lastRestore.FailedToReopen.Count} 个需手动打开。"
-                : _lastRestore.Reopened.Count > 0 ? $"系统设置已还原，已重新打开 {_lastRestore.Reopened.Count} 个程序。" : "系统设置已还原，所有限制均已解除。";
-            return ("已恢复正常", d, "再次清场", PrimaryVisualMode.Ready, Mint);
+            string d = _lastRestore.Error != null ? "守卫已停止，但解除过程中出现异常，请查看日志。"
+                : !_lastRestore.SettingsRestored ? "守卫已停止，但部分系统设置未能还原。"
+                : "守卫已停止，电源方案与游戏模式已还原。被关闭的程序不会自动打开，需要时请自行启动。";
+            return ("限制已解除", d, "再次清场", PrimaryVisualMode.Ready, Mint);
         }
-        string desc = !string.IsNullOrEmpty(_notice) ? _notice : "一键清场，把非游戏后台请出去，把内存和显存留给游戏。";
+        string desc = !string.IsNullOrEmpty(_notice) ? _notice : "先在“清场清单”勾选要关闭的程序，再一键清场，把内存和显存留给游戏。";
         return ("就绪", desc, "一键清场", PrimaryVisualMode.Ready, Mint);
     }
 
@@ -865,7 +864,7 @@ internal sealed class MainFormV4 : Form
         Theme.FillRound(g, Card, card, 20); Theme.StrokeRound(g, CardLine, RectangleF.Inflate(card, -0.5f, -0.5f), 20, 1f);
         var info = SessionStateInfo();
         Theme.DrawText(g, "游戏会话", FCardLabel, Muted, Theme.R(card.X + 24, card.Y + 17, 200, 22), StringAlignment.Near, StringAlignment.Center, false, false);
-        Theme.DrawText(g, info.title, FBig, info.title == "就绪" || info.title == "已恢复正常" ? Ink : info.accent, Theme.R(card.X + 24, card.Y + 38, card.Width - 44, 46), StringAlignment.Near, StringAlignment.Center, false, true);
+        Theme.DrawText(g, info.title, FBig, info.title == "就绪" || info.title == "限制已解除" ? Ink : info.accent, Theme.R(card.X + 24, card.Y + 38, card.Width - 44, 46), StringAlignment.Near, StringAlignment.Center, false, true);
         Color descColor = _noticeIsError && info.title == "就绪" ? Red : Muted;
         Theme.DrawText(g, info.desc, FSub, descColor, Theme.R(card.X + 24, card.Y + 86, card.Width - 44, 38), StringAlignment.Near, StringAlignment.Near, wrap: true, ellipsis: true);
         PaintActionButton(g, info);
@@ -921,7 +920,7 @@ internal sealed class MainFormV4 : Form
         using (var kb = new SolidBrush(on ? Theme.Hex("#06251E") : Theme.Hex("#C6D9D4"))) g.FillEllipse(kb, kx, sw.Y + 3, 22, 22);
         Theme.DrawText(g, "持续屏蔽", FTinyRegular, on ? Mint : Muted, Theme.R(card.Right - 120, card.Y + 78, 100, 20), StringAlignment.Far, StringAlignment.Center, false, false);
         // Three mode chips.
-        string[] chips = ["自动清场", "持续屏蔽", "异常熔断"];
+        string[] chips = ["手动选择", "持续屏蔽", "异常熔断"];
         Color[] tones = [Mint, on ? Mint : Subtle, on ? Blue : Subtle];
         float chipGap = 8f;
         float chipW = Math.Clamp((card.Width - 48 - chipGap * 2) / 3f, 90f, 116f);
@@ -1071,6 +1070,7 @@ internal sealed class MainFormV4 : Form
     // ------------------------------------------------------------------ program list page
     private (string text, Color color) ProgramStatus(ProgramInfo p)
     {
+        if (p.Locked) return (string.IsNullOrEmpty(p.LockReason) ? "系统保护 · 不可选" : "已锁定 · 不可屏蔽", Theme.Hex("#7FA7A0"));
         if (_engine.State == SessionState.Active && _engine.Journal != null)
         {
             var e = _engine.Journal.Programs.FirstOrDefault(x => string.Equals(x.Id, p.Id, StringComparison.OrdinalIgnoreCase));
@@ -1090,15 +1090,17 @@ internal sealed class MainFormV4 : Form
         var card = Theme.R(MainX, TopY, MainW, PageBottom - TopY);
         Theme.FillRound(g, Card, card, 20); Theme.StrokeRound(g, CardLine, RectangleF.Inflate(card, -0.5f, -0.5f), 20, 1f);
         int selected = _scan.Programs.Count(p => p.Selected);
+        int selectableCount = _scan.Programs.Count(p => !p.Locked);
+        int lockedCount = _scan.Programs.Count(p => p.Locked);
         if (_refreshing)
         {
-            Theme.DrawText(g, "正在扫描后台程序…", Theme.F(21, FontStyle.Bold), Mint, Theme.R(card.X + 24, card.Y + 12, 320, 32), StringAlignment.Near, StringAlignment.Center, false, false);
-            Theme.DrawText(g, "正在重新枚举进程、内存与选择状态，请稍候…", FCardSub, Theme.Hex("#BBD9D0"), Theme.R(card.X + 24, card.Y + 43, card.Width - 174, 20), StringAlignment.Near, StringAlignment.Center, false, true);
+            Theme.DrawText(g, "正在扫描所有运行中的程序…", Theme.F(21, FontStyle.Bold), Mint, Theme.R(card.X + 24, card.Y + 12, 360, 32), StringAlignment.Near, StringAlignment.Center, false, false);
+            Theme.DrawText(g, "正在枚举全部进程，并识别驱动、系统关键与 OEM 保护项，请稍候…", FCardSub, Theme.Hex("#BBD9D0"), Theme.R(card.X + 24, card.Y + 43, card.Width - 174, 20), StringAlignment.Near, StringAlignment.Center, false, true);
         }
         else
         {
             Theme.DrawText(g, $"已选 {selected} 个程序", Theme.F(21, FontStyle.Bold), Ink, Theme.R(card.X + 24, card.Y + 12, 260, 32), StringAlignment.Near, StringAlignment.Center, false, false);
-            Theme.DrawText(g, $"私有提交 {Format.Bytes(_scan.SelectedPrivateMemory)} · 工作集 {Format.Bytes(_scan.SelectedMemory)} · 点击行可切换，设置自动保存", FCardSub, Muted, Theme.R(card.X + 24, card.Y + 43, card.Width - 174, 20), StringAlignment.Near, StringAlignment.Center, false, true);
+            Theme.DrawText(g, $"运行中 {_scan.Programs.Count} 个程序 · {selectableCount} 个可手动勾选 · {lockedCount} 个驱动/系统/OEM 保护项已锁定 · 勾选自动保存", FCardSub, Muted, Theme.R(card.X + 24, card.Y + 43, card.Width - 174, 20), StringAlignment.Near, StringAlignment.Center, false, true);
         }
         PaintSmallButton(g, RefreshRect, _refreshing ? "扫描中" : (_busy ? "处理中" : "刷新扫描"), _hoverRefresh, enabled: !_busy && !_refreshing, spinnerAngle: _refreshing ? _spinAngle : -1);
         if (!_refreshing && !string.IsNullOrEmpty(_refreshFeedback))
@@ -1124,28 +1126,38 @@ internal sealed class MainFormV4 : Form
             var p = _scan.Programs[idx];
             float rx = MainX + 18, ry = rowsTop + k * 52, rw = MainW - 36, rh = 48;
             float memRight = rx + rw * 0.58f, memLeft = memRight - 110, catX = rx + rw * 0.618f, statusLeft = rx + rw - 180, nameW = Math.Max(110, memLeft - (rx + 88) - 8);
-            bool hov = idx == _hoverRow && CanEdit;
-            Theme.FillRound(g, hov ? RowHover : RowBg, Theme.R(rx, ry, rw, rh), 13);
+            bool hov = idx == _hoverRow && CanEdit && !p.Locked;
+            Theme.FillRound(g, p.Locked ? Theme.Hex("#152829") : hov ? RowHover : RowBg, Theme.R(rx, ry, rw, rh), 13);
             Color ac; try { ac = Theme.Hex(string.IsNullOrWhiteSpace(p.Accent) ? "#52E4B8" : p.Accent); } catch { ac = Mint; }
             var cb = Theme.R(rx + 15, ry + 15, 18, 18);
-            if (p.Selected)
+            if (p.Locked)
+            {
+                Theme.FillRound(g, Theme.Hex("#233D3C"), cb, 5);
+                using var lockPen = new Pen(Theme.Hex("#7FA7A0"), 1.45f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawArc(lockPen, cb.X + 4.5f, cb.Y + 3f, 9f, 10f, 180, 180);
+                g.DrawLine(lockPen, cb.X + 4.5f, cb.Y + 7.5f, cb.X + 4.5f, cb.Y + 10f);
+                g.DrawLine(lockPen, cb.X + 13.5f, cb.Y + 7.5f, cb.X + 13.5f, cb.Y + 10f);
+                Theme.FillRound(g, Theme.Hex("#7FA7A0"), Theme.R(cb.X + 4f, cb.Y + 9f, 10f, 7f), 2);
+            }
+            else if (p.Selected)
             {
                 Theme.FillRound(g, CanEdit ? Mint : A(Mint, 150), cb, 5);
                 using var tick = new Pen(Theme.Hex("#06251E"), 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
                 g.DrawLines(tick, new[] { new PointF(rx + 19.2f, ry + 24.1f), new PointF(rx + 22.8f, ry + 27.6f), new PointF(rx + 28.4f, ry + 20.8f) });
             }
             else Theme.StrokeRound(g, hov ? Theme.Hex("#7FA9A0") : Theme.Hex("#496963"), cb, 5, 1.3f);
-            Theme.FillRound(g, A(ac, 31), Theme.R(rx + 46, ry + 9, 30, 30), 10);
-            Theme.DrawText(g, p.Glyph, FRowBold, ac, Theme.R(rx + 46, ry + 8.5f, 30, 30), StringAlignment.Center, StringAlignment.Center, false, false);
-            Theme.DrawText(g, p.DisplayName, FListName, Ink, Theme.R(rx + 88, ry + 5.5f, nameW, 20), StringAlignment.Near, StringAlignment.Center, false, true);
-            Theme.DrawText(g, p.Detail, FListSmall, Subtle, Theme.R(rx + 88, ry + 24, nameW, 17), StringAlignment.Near, StringAlignment.Center, false, true);
+            Theme.FillRound(g, A(ac, p.Locked ? 20 : 31), Theme.R(rx + 46, ry + 9, 30, 30), 10);
+            Theme.DrawText(g, p.Glyph, FRowBold, p.Locked ? Subtle : ac, Theme.R(rx + 46, ry + 8.5f, 30, 30), StringAlignment.Center, StringAlignment.Center, false, false);
+            Theme.DrawText(g, p.DisplayName, FListName, p.Locked ? Muted : Ink, Theme.R(rx + 88, ry + 5.5f, nameW, 20), StringAlignment.Near, StringAlignment.Center, false, true);
+            string detail = p.Locked && !string.IsNullOrEmpty(p.LockReason) ? p.LockReason : p.Detail;
+            Theme.DrawText(g, detail, FListSmall, Subtle, Theme.R(rx + 88, ry + 24, nameW, 17), StringAlignment.Near, StringAlignment.Center, false, true);
             long shown = p.PrivateBytes > 0 ? p.PrivateBytes : p.WorkingSetBytes;
-            Theme.DrawText(g, Format.Bytes(shown), FRegular, Theme.Hex("#D4E6E0"), Theme.R(memLeft, ry, 110, rh), StringAlignment.Far, StringAlignment.Center, false, false);
+            Theme.DrawText(g, Format.Bytes(shown), FRegular, p.Locked ? Subtle : Theme.Hex("#D4E6E0"), Theme.R(memLeft, ry, 110, rh), StringAlignment.Far, StringAlignment.Center, false, false);
             var catSize = g.MeasureString(p.Category, FListSmall, 200, StringFormat.GenericTypographic);
             float catMax = Math.Max(70, statusLeft - catX - 12);
             float pillW = Math.Min(catMax, Math.Max(52, catSize.Width + 18));
-            Theme.FillRound(g, Theme.Hex("#223C3D"), Theme.R(catX, ry + 13.5f, pillW, 21), 8);
-            Theme.DrawText(g, p.Category, FListSmall, Theme.Hex("#A9CEC6"), Theme.R(catX, ry + 13.0f, pillW, 21), StringAlignment.Center, StringAlignment.Center, false, true);
+            Theme.FillRound(g, p.Locked ? Theme.Hex("#1A3031") : Theme.Hex("#223C3D"), Theme.R(catX, ry + 13.5f, pillW, 21), 8);
+            Theme.DrawText(g, p.Category, FListSmall, p.Locked ? Subtle : Theme.Hex("#A9CEC6"), Theme.R(catX, ry + 13.0f, pillW, 21), StringAlignment.Center, StringAlignment.Center, false, true);
             var st = ProgramStatus(p);
             Theme.DrawText(g, st.text, FRowBold, st.color, Theme.R(statusLeft, ry, 162, rh), StringAlignment.Far, StringAlignment.Center, false, true);
         }
@@ -1235,10 +1247,10 @@ internal sealed class MainFormV4 : Form
     private void PaintRules(Graphics g)
     {
         float w = (MainW - 16) / 2f, h = 320f, gap = 16f;
-        PaintRuleCard(g, MainX, TopY, w, h, "默认自动清场", Mint, "浏览器、影音娱乐、聊天软件、网盘下载器、动态壁纸。\n\nv0.2 起会默认选中真正的大户：安卓模拟器（约 2GB 专用显存、约 7GB 提交内存）、WorkBuddy（约 2.5GB 私有提交）、DeepSeek Harness（约 1GB 物理内存；若它是启动清场的宿主则整组保护）。\n\n关闭模拟器会丢失未保存进度，关闭 AI 助手会中断当前任务；首次确认框逐项列出，可取消勾选。");
-        PaintRuleCard(g, MainX + w + gap, TopY, w, h, "只关一次 · 不追杀", Theme.Hex("#56B8FF"), "OBS、雷电模拟器、Docker Desktop、远程控制（ToDesk / 向日葵 / GameViewer）、NVIDIA 覆盖层等由 Windows 服务、守护进程或其他软件自动拉起的对象，只尝试关闭一次。\n\n它们如果自动重启，清场不会再次结束它们。NVIDIA 覆盖层建议直接在 NVIDIA App 的设置中关闭。");
-        PaintRuleCard(g, MainX, TopY + h + gap, w, VH - 32 - (TopY + h + gap), "守卫熔断 · 不转圈", Orange, "已收录的普通程序（如浏览器、聊天、WorkBuddy）如果异常自动重启，守卫最多再关闭 2 次；达到上限立即标记为“自动重启 · 已放行”。\n\n未知第三方后台只关闭一次，永不进入持续守卫。OEM、服务、外壳、触摸键盘不会成为清场对象。");
-        PaintRuleCard(g, MainX + w + gap, TopY + h + gap, w, VH - 32 - (TopY + h + gap), "永久保留 · 安全边界", Purple, "Windows 核心与桌面、Defender 与防火墙、反作弊、游戏本体与启动器、显卡/音频/网络/输入驱动受保护。\n\n机械革命 GCU/AiStoneService、OEM ControlCenter 托盘、触摸键盘、WindowsApps 应用、WPS、Visual Studio 更新服务等工作软件已修正为保留。\n\n电源方案与游戏模式在解除时恢复；强制关闭不会恢复未保存内容。");
+        PaintRuleCard(g, MainX, TopY, w, h, "手动选择 · 全部可见", Mint, "扫描会列出当前运行的全部程序（同一程序的多个进程合并显示）。未锁定的普通程序默认不勾选，点击行即可选择是否清场，勾选状态会自动保存。\n\n浏览器、聊天、影音、网盘、动态壁纸、模拟器、AI/工作助手等都由你按需选择。");
+        PaintRuleCard(g, MainX + w + gap, TopY, w, h, "锁定保护 · 驱动不碰", Theme.Hex("#56B8FF"), "Windows 核心与外壳、驱动与硬件辅助、OEM 控制中心、Defender、反作弊、游戏本体与系统服务会显示为带锁行，不能勾选或解除。\n\n清场自身、父进程与宿主始终受保护，即使跨 UAC 提权也不会改变。");
+        PaintRuleCard(g, MainX, TopY + h + gap, w, VH - 32 - (TopY + h + gap), "守卫熔断 · 不转圈", Orange, "被勾选的普通用户程序若异常自动重启，守卫最多再关闭 2 次，随后标记为“自动重启 · 已放行”。\n\n服务型、覆盖层、模拟器及高风险可选程序只尝试关闭一次，不持续追杀。");
+        PaintRuleCard(g, MainX + w + gap, TopY + h + gap, w, VH - 32 - (TopY + h + gap), "解除限制 · 只恢复系统", Purple, "解除只会停止守卫、还原原来的电源方案与游戏模式。\n\n不会自动打开任何被关闭的程序，是否重新打开、什么时候打开完全由你决定。\n\n强制结束不会恢复未保存内容。");
     }
 
     private static void PaintRuleCard(Graphics g, float x, float y, float w, float h, string title, Color accent, string body)
@@ -1286,7 +1298,7 @@ internal sealed class MainFormV4 : Form
         PaintSmallButton(g, SettingsLogsRect, "打开日志文件夹", _hoverSettingsLogs);
         PaintSmallButton(g, SettingsDataRect, "打开数据目录", _hoverSettingsData);
         using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 646, card.Right - 24, 646);
-        Theme.DrawText(g, "清场 GameClear  v0.4.4", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "清场 GameClear  v0.5.0", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "本地运行 · 不上传数据 · 可随时手动解除限制", FSmall, Muted, Theme.R(card.X + 36, 695, 620, 22), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "程序设置保存在当前用户的本地应用数据目录", FSmall, Subtle, Theme.R(card.Right - 390, 680, 354, 24), StringAlignment.Far, StringAlignment.Center, false, true);
     }

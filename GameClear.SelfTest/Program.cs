@@ -86,7 +86,13 @@ internal static class Program
         var ds = Catalog.All.Single(c => c.Id == "deepseek_harness");
         Check(!wb.AutoClean && !ds.AutoClean, "AI/work assistants are opt-in, never auto-cleared");
         Check(!wb.Guard && !ds.Guard, "AI/work assistants are not placed behind the respawn guard");
-        Check(Catalog.All.Single(c => c.Id == "ds_emulator").AutoClean, "emulator remains an explicit automatic clear target");
+        Check(Catalog.All.Any(c => c.Id == "ds_emulator") && Catalog.All.Any(c => c.Id == "obs"), "curated metadata remains available for names/categories/tooltips");
+        var liveScan = ProcessScanner.Scan(new AppSettings { SchemaVersion = SettingsStore.CurrentSchemaVersion }, ctx);
+        Check(liveScan.Programs.Count >= 10, "scanner lists all running programs, not only a curated shortlist");
+        Check(liveScan.SelectedCount == 0, "manual-selection default selects nothing");
+        Check(liveScan.Programs.Any(p => p.Locked), "drivers/system/OEM programs are visible but locked");
+        Check(liveScan.Programs.Any(p => p.Locked && p.LockReason.Contains("宿主")), "launcher host is shown as a locked row");
+        Check(liveScan.Programs.All(p => !p.Selected || !p.Locked), "no locked program can be selected");
         Console.WriteLine("  Captured chain: " + ctx.Summary);
     }
 
@@ -166,9 +172,11 @@ internal static class Program
         var restore = engine.Restore();
         Check(engine.State == SessionState.Idle, "Restore returns engine to Idle");
         Check(restore.Error == null, "Restore completes without error");
-        Check(restore.Reopened.Contains("受控测试程序"), "Restore reports dummy reopened");
+        Check(restore.Reopened.Count == 0, "Restore does not reopen any program automatically");
         Check(restore.FailedToReopen.Count == 0, "no relaunch failures");
-        Check(WaitUntil(() => CountDummy() >= 1, 3500), "dummy is running again after manual restore");
+        Thread.Sleep(1300);
+        Check(CountDummy() == 0, "previously closed dummy stays closed after manual release");
+        Check(restore.Notes.Any(n => n.Contains("不会自动打开")), "release explains that reopening is manual");
         Check(!File.Exists(AppPaths.SessionFile), "active journal removed after restore");
         Check(Directory.GetFiles(AppPaths.HistoryDirectory, "session-*.json").Length >= 1, "restored journal archived to history");
         CleanupDummies();
@@ -177,7 +185,7 @@ internal static class Program
     private static void TestCrashRecovery(string dummy)
     {
         Console.WriteLine();
-        Console.WriteLine("[2] Abnormal owner exit -> recovery on next launch");
+        Console.WriteLine("[2] Abnormal owner exit -> settings-only recovery on next launch");
         var settings = new AppSettings { GuardRespawns = false };
         var engineA = new SessionEngine(settings, applySystemTweaks: false);
         StartDummy(dummy);
@@ -201,8 +209,9 @@ internal static class Program
         Check(engineB.State == SessionState.Idle, "recovery is not silently applied");
         var recovered = engineB.RestoreRecovered();
         Check(recovered.Error == null && engineB.State == SessionState.Idle, "explicit recovery succeeds and returns to Idle");
-        Check(recovered.Reopened.Contains("受控测试程序"), "recovery relaunches recorded program");
-        Check(WaitUntil(() => CountDummy() >= 1, 3500), "dummy running after crash recovery");
+        Check(recovered.Reopened.Count == 0 && recovered.FailedToReopen.Count == 0, "recovery restores settings only and reopens nothing");
+        Thread.Sleep(1300);
+        Check(CountDummy() == 0, "dummy remains closed after crash recovery");
         Check(engineB.PendingRecovery == null && !File.Exists(AppPaths.SessionFile), "pending journal cleared after recovery");
         engineB.Dispose();
         CleanupDummies();

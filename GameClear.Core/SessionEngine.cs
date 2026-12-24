@@ -281,47 +281,13 @@ public sealed class SessionEngine : IDisposable
                 result.SettingsRestored = true;
             }
 
-            foreach (var entry in journal.Programs)
-            {
-                if (entry.KilledCount <= 0) continue;
-            if (!entry.Relaunch)
-            {
-                result.Notes.Add($"{entry.DisplayName} 不自动重开，需要时请手动启动");
-                continue;
-            }
-                if (AnyRunning(entry.ProcessNames))
-                {
-                    result.Notes.Add($"{entry.DisplayName} 已经在运行");
-                    continue;
-                }
-                if (string.IsNullOrWhiteSpace(entry.RelaunchPath) || !File.Exists(entry.RelaunchPath))
-                {
-                    result.FailedToReopen.Add(entry.DisplayName);
-                    AppLog.Warn($"Relaunch path missing for [{entry.DisplayName}]: {entry.RelaunchPath}");
-                    continue;
-                }
-                try
-                {
-                    var psi = new ProcessStartInfo(entry.RelaunchPath)
-                    {
-                        UseShellExecute = true,
-                        WorkingDirectory = Path.GetDirectoryName(entry.RelaunchPath) ?? ""
-                    };
-                    var started = Process.Start(psi);
-                    if (started != null)
-                    {
-                        result.Reopened.Add(entry.DisplayName);
-                        AppLog.Info($"Reopened [{entry.DisplayName}] {entry.RelaunchPath}");
-                    }
-                    else result.FailedToReopen.Add(entry.DisplayName);
-                }
-                catch (Exception ex)
-                {
-                    result.FailedToReopen.Add(entry.DisplayName);
-                    AppLog.Error($"Relaunch failed [{entry.DisplayName}]", ex);
-                }
-            }
-            AppLog.Info($"Session restored: reopened={result.Reopened.Count}, failed={result.FailedToReopen.Count}, settings={result.SettingsRestored}");
+            int closedCount = journal.Programs.Count(p => p.KilledCount > 0);
+            result.Notes.Add("已停止守卫并还原系统设置；不会自动打开已关闭的程序");
+            if (closedCount > 0) result.Notes.Add($"本次曾关闭 {closedCount} 个程序，需要时请由你手动打开");
+            // Deliberately never relaunch anything here. Releasing the session
+            // returns control to the user; it must not surprise them by opening
+            // browsers, chats, AI hosts or other programs.
+            AppLog.Info($"Session restored: settings={result.SettingsRestored}; auto-relaunched=0; previously closed programs={closedCount}");
         }
         catch (Exception ex)
         {

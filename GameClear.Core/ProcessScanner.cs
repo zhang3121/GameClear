@@ -123,7 +123,7 @@ public static class ProcessScanner
         snapshot.TotalProcessCount = raw.Count;
         // Self/ancestors, Windows, OEM/driver helpers, editors and children
         // physically installed inside an AI bundle are protected from selection.
-        var protectedPids = new HashSet<int>(ownPids);
+        var hostPids = new HashSet<int>(ownPids);
         if (inheritedProtection != null)
         {
             var aliveInherited = inheritedProtection.GetAlivePids();
@@ -133,9 +133,10 @@ public static class ProcessScanner
                 var identity = inheritedProtection.Processes.FirstOrDefault(i => i.Pid == r.Pid);
                 if (identity == null) continue;
                 if (identity.StartTicksUtc != 0 && r.StartTicksUtc != 0 && identity.StartTicksUtc != r.StartTicksUtc) continue;
-                if (aliveInherited.Contains(r.Pid)) protectedPids.Add(r.Pid);
+                if (aliveInherited.Contains(r.Pid)) hostPids.Add(r.Pid);
             }
         }
+        var protectedPids = new HashSet<int>(hostPids);
         foreach (var r in raw)
         {
             if (IsHardProtectedName(r.Name) || IsProtectedInstallPath(r.Path) || IsBundleOwnedPath(r.Path))
@@ -148,21 +149,19 @@ public static class ProcessScanner
         {
             var names = entry.ProcessNames.Select(Normalize).ToHashSet(StringComparer.OrdinalIgnoreCase);
             matchedNames.UnionWith(names);
-            var hits = raw.Where(r => r.SessionId == currentSession && names.Contains(r.Name)).ToList();
+            var hits = raw.Where(r => names.Contains(r.Name)).ToList();
             if (hits.Count == 0) continue;
-            // If any member of the bundle is this app or an ancestor/host (e.g.
-            // DeepSeek Harness launched this session), protect the whole bundle.
-            if (hits.Any(h => protectedPids.Contains(h.Pid)))
-            {
-                snapshot.ProtectedCount++;
-                continue;
-            }
+            // Every running program is visible. A bundle containing this app, a
+            // host/ancestor, a driver/OEM helper or a non-interactive service is
+            // shown as locked and cannot be selected.
+            bool hasHost = hits.Any(h => hostPids.Contains(h.Pid));
+            bool locked = hasHost || hits.Any(h => protectedPids.Contains(h.Pid) || h.SessionId != currentSession);
+            string lockReason = hasHost ? "清场自身 / 宿主进程"
+                : locked ? (hits.Any(h => h.SessionId != currentSession) ? "系统服务 / 驱动 · 保护" : "系统关键 / 驱动 · 保护") : "";
 
             string relaunchTarget = Normalize(string.IsNullOrEmpty(entry.RelaunchProcess) ? entry.ProcessNames.FirstOrDefault() ?? "" : entry.RelaunchProcess);
             var relaunchHit = hits.FirstOrDefault(h => h.Name.Equals(relaunchTarget, StringComparison.OrdinalIgnoreCase)) ?? hits[0];
-            bool selected = entry.AutoClean
-                ? !settings.DisabledAutoIds.Contains(entry.Id)
-                : settings.EnabledOptionalIds.Contains(entry.Id);
+            bool selected = !locked && settings.EnabledOptionalIds.Contains(entry.Id);
             snapshot.Programs.Add(new ProgramInfo
             {
                 Id = entry.Id,
@@ -176,7 +175,9 @@ public static class ProcessScanner
                 Accent = entry.Accent,
                 IsKnown = true,
                 AutoClean = entry.AutoClean,
-                Guard = entry.Guard,
+                Guard = entry.Guard && !locked,
+                Locked = locked,
+                LockReason = lockReason,
                 Relaunch = entry.Relaunch,
                 RelaunchProcess = entry.RelaunchProcess,
                 RelaunchPath = relaunchHit.Path ?? "",
@@ -187,45 +188,41 @@ public static class ProcessScanner
             });
         }
 
-        // Every remaining real third-party user program is included in the
-        // automatic clear-out. Hardware/system/vendor helpers and work apps are
-        // already protected above. The first-run confirmation lists every
-        // selected name, and clicking a row opts that individual program out.
-        foreach (var group in raw.Where(r => r.SessionId == currentSession && !matchedNames.Contains(r.Name)).GroupBy(r => r.Name))
+        // Every remaining running process name is listed too. Critical Windows
+        // processes, hardware/OEM helpers and other-session services are locked;
+        // everything else is manually selectable and excluded by default.
+        foreach (var group in raw.Where(r => !matchedNames.Contains(r.Name)).GroupBy(r => r.Name))
         {
             var hits = group.ToList();
-            if (hits.Any(h => protectedPids.Contains(h.Pid))) { snapshot.ProtectedCount++; continue; }
-            var first = hits[0];
-            if (IsHardProtectedName(group.Key) || hits.All(h => IsProtectedInstallPath(h.Path) || string.IsNullOrEmpty(h.Path)))
-            {
-                snapshot.ProtectedCount++;
-                continue;
-            }
+            bool hasHost = hits.Any(h => hostPids.Contains(h.Pid));
+            bool otherSession = hits.Any(h => h.SessionId != currentSession);
+            bool systemPath = hits.All(h => IsProtectedInstallPath(h.Path) || string.IsNullOrEmpty(h.Path));
+            bool locked = hasHost || otherSession || systemPath || hits.Any(h => protectedPids.Contains(h.Pid)) || IsHardProtectedName(group.Key);
+            string lockReason = hasHost ? "清场自身 / 宿主进程"
+                : locked ? (otherSession ? "系统服务 / 驱动 · 保护" : "系统关键 / 硬件驱动 · 保护") : "";
             long ws = hits.Sum(h => h.WorkingSet);
-            if (ws < 8L * 1024 * 1024) continue;
             var usable = hits.FirstOrDefault(h => !string.IsNullOrEmpty(h.Path));
-            if (usable == null) { snapshot.ProtectedCount++; continue; }
             string id = "manual:" + group.Key;
             snapshot.Programs.Add(new ProgramInfo
             {
                 Id = id,
-                DisplayName = DisplayFor(hits, usable),
+                DisplayName = usable != null ? DisplayFor(hits, usable) : group.Key,
                 ProcessNames = [group.Key],
                 ProcessName = group.Key,
-                Category = "其他后台",
+                Category = locked ? "系统保护" : "其他程序",
                 Description = "",
-                Risk = "中",
+                Risk = locked ? "保留" : "中",
                 Glyph = group.Key.Length > 0 ? char.ToUpperInvariant(group.Key[0]).ToString() : "·",
-                Accent = "#92A4C4",
+                Accent = locked ? "#718D89" : "#92A4C4",
                 IsKnown = false,
-                AutoClean = true,
-                // Unknown programs are closed once only; never put them behind
-                // the respawn guard. Known apps opt into guarding individually.
+                AutoClean = false,
                 Guard = false,
                 Relaunch = true,
                 RelaunchProcess = group.Key,
-                RelaunchPath = usable.Path ?? "",
-                Selected = !settings.DisabledAutoIds.Contains(id),
+                RelaunchPath = usable?.Path ?? "",
+                Locked = locked,
+                LockReason = lockReason,
+                Selected = !locked && settings.EnabledOptionalIds.Contains(id),
                 WorkingSetBytes = ws,
                 PrivateBytes = hits.Sum(h => h.Private),
                 ProcessCount = hits.Count
@@ -234,7 +231,8 @@ public static class ProcessScanner
 
         snapshot.Programs = snapshot.Programs
             .OrderByDescending(p => p.Selected)
-            .ThenByDescending(p => p.WorkingSetBytes)
+            .ThenBy(p => p.Locked)
+            .ThenByDescending(p => p.PrivateBytes)
             .ToList();
         return snapshot;
     }
