@@ -59,6 +59,7 @@ internal sealed class MainFormV4 : Form
     private readonly ToolStripMenuItem _menuToggle;
     private readonly Icon _appIcon;
     private readonly System.Windows.Forms.Timer _timer;
+    private readonly System.Windows.Forms.Timer _refreshAnim;
     private readonly ToolTip _tip;
     private Page _page = Page.Dashboard;
     private ScanSnapshot _scan = new();
@@ -70,6 +71,11 @@ internal sealed class MainFormV4 : Form
     private readonly HashSet<string> _restoredIds = new(StringComparer.OrdinalIgnoreCase);
     private double _gpuBefore;
     private bool _busy;
+    private bool _refreshing;
+    private int _spinAngle;
+    private DateTime _lastScanAt;
+    private string _refreshFeedback = "";
+    private bool _refreshFeedbackError;
     private string _busyLabel = "";
     private string _notice = "";
     private bool _noticeIsError, _justRestored, _exitingForElevation, _reallyExit, _hotkeyOk, _recoveryPromptScheduled, _startQueued;
@@ -118,7 +124,16 @@ internal sealed class MainFormV4 : Form
         _tray.BalloonTipClicked += (_, _) => ShowFromTray();
         _timer = new System.Windows.Forms.Timer { Interval = 1000 };
         _timer.Tick += (_, _) => OnTick();
+        _refreshAnim = new System.Windows.Forms.Timer { Interval = 65 };
+        _refreshAnim.Tick += (_, _) =>
+        {
+            if (!_refreshing) return;
+            _spinAngle = (_spinAngle + 34) % 360;
+            var r = RefreshRect;
+            Invalidate(P(r.X - 3, r.Y - 3, r.Width + 6, r.Height + 6));
+        };
         Rescan(false);
+        _lastScanAt = DateTime.Now;
         _memory = NativeMethods.ReadMemory();
         _gpu = MetricsService.ReadGpu();
         try { _powerName = PowerManager.QueryActiveScheme().Name; } catch { }
@@ -224,6 +239,7 @@ internal sealed class MainFormV4 : Form
         try
         {
             _scan = ProcessScanner.Scan(_settings);
+            _lastScanAt = DateTime.Now;
             _programScroll = Math.Clamp(_programScroll, 0, Math.Max(0, _scan.Programs.Count - VisibleProgramRows()));
             if (clearRestoreState) { _justRestored = false; _lastRestore = null; _restoredIds.Clear(); _notice = ""; }
         }
@@ -231,7 +247,7 @@ internal sealed class MainFormV4 : Form
     }
 
     private void SwitchPage(Page page) { _page = page; _hoverNav = -1; _hoverRow = -1; if (page == Page.History) _historyRows = null; Invalidate(); }
-    private bool CanEdit => !_busy && _engine.State == SessionState.Idle && _engine.PendingRecovery == null;
+    private bool CanEdit => !_busy && !_refreshing && _engine.State == SessionState.Idle && _engine.PendingRecovery == null;
 
     private void ToggleProgram(ProgramInfo p)
     {
@@ -240,7 +256,7 @@ internal sealed class MainFormV4 : Form
         if (p.AutoClean) { if (p.Selected) _settings.DisabledAutoIds.Remove(p.Id); else _settings.DisabledAutoIds.Add(p.Id); }
         else { if (p.Selected) _settings.EnabledOptionalIds.Add(p.Id); else _settings.EnabledOptionalIds.Remove(p.Id); }
         SettingsStore.Save(_settings);
-        _justRestored = false; _notice = ""; _noticeIsError = false;
+        _justRestored = false; _notice = ""; _noticeIsError = false; _refreshFeedback = "";
         AppLog.Info($"Selection changed: {p.Id} selected={p.Selected}");
         Invalidate();
     }
@@ -254,11 +270,63 @@ internal sealed class MainFormV4 : Form
         Invalidate();
     }
 
-    private void ManualRefresh()
+    private async Task ManualRefreshAsync()
     {
-        if (_busy) return;
-        if (_engine.State == SessionState.Active) { _notice = "游戏模式开启期间不重新扫描；请先解除限制。"; _noticeIsError = false; _justRestored = false; Invalidate(); return; }
-        Rescan(true); _ = RefreshMetricsAsync(); Invalidate();
+        if (_busy || _refreshing) return;
+        if (_engine.State == SessionState.Active)
+        {
+            _refreshFeedback = "游戏模式中不重新扫描，请先解除限制";
+            _refreshFeedbackError = true;
+            Invalidate();
+            return;
+        }
+        _refreshing = true;
+        _spinAngle = 0;
+        _refreshFeedback = "";
+        _refreshFeedbackError = false;
+        _refreshAnim.Start();
+        UpdateTray();
+        Invalidate();
+        var sw = Stopwatch.StartNew();
+        var oldIds = _scan.Programs.Select(p => p.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        AppLog.Info("Manual rescan started");
+        try
+        {
+            // Yield immediately so the button visibly enters its busy state.
+            await Task.Yield();
+            var fresh = await Task.Run(() => ProcessScanner.Scan(_settings));
+            _memory = await Task.Run(NativeMethods.ReadMemory);
+            _gpu = await Task.Run(MetricsService.ReadGpu);
+            // Keep the busy indication visible long enough to be unmistakable even on a fast machine.
+            long remaining = 650 - sw.ElapsedMilliseconds;
+            if (remaining > 0) await Task.Delay((int)remaining);
+            var newIds = fresh.Programs.Select(p => p.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            int added = newIds.Count(id => !oldIds.Contains(id));
+            int removed = oldIds.Count(id => !newIds.Contains(id));
+            _scan = fresh;
+            _programScroll = Math.Clamp(_programScroll, 0, Math.Max(0, _scan.Programs.Count - VisibleProgramRows()));
+            _lastScanAt = DateTime.Now;
+            _justRestored = false; _lastRestore = null; _restoredIds.Clear(); _notice = "";
+            _refreshFeedbackError = false;
+            _refreshFeedback = added == 0 && removed == 0
+                ? $"扫描完成 · 清单无变化 · 共 {fresh.Programs.Count} 个 · {_lastScanAt:HH:mm:ss}"
+                : $"扫描完成 · 新增 {added} · 消失 {removed} · 共 {fresh.Programs.Count} 个 · {_lastScanAt:HH:mm:ss}";
+            AppLog.Info($"Manual rescan completed in {sw.ElapsedMilliseconds} ms: total={fresh.Programs.Count} selected={fresh.SelectedCount} added={added} removed={removed}");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("手动刷新扫描失败", ex);
+            _refreshFeedback = "扫描失败，请查看日志";
+            _refreshFeedbackError = true;
+            _lastScanAt = DateTime.Now;
+        }
+        finally
+        {
+            _refreshing = false;
+            _refreshAnim.Stop();
+            UpdateTray();
+            Invalidate();
+        }
     }
 
     private async Task HandlePrimaryAsync()
@@ -387,6 +455,7 @@ internal sealed class MainFormV4 : Form
         try
         {
             if (_busy) { _tray.Text = "清场 · " + _busyLabel; _menuToggle.Text = _busyLabel; }
+            else if (_refreshing) { _tray.Text = "清场 · 正在刷新扫描…"; _menuToggle.Text = "正在刷新扫描…"; }
             else if (_engine.State == SessionState.Active && _engine.Journal != null)
             {
                 var elapsed = DateTime.UtcNow - _engine.Journal.StartedUtc;
@@ -471,6 +540,7 @@ internal sealed class MainFormV4 : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         _single.ShowRequested -= OnShowExistingRequested;
+        _refreshAnim.Stop(); _refreshAnim.Dispose();
         _timer.Dispose(); _tray.Dispose(); _menu.Dispose(); _engine.Dispose(); _tip.Dispose(); _appIcon.Dispose();
         base.OnFormClosed(e);
     }
@@ -520,10 +590,10 @@ internal sealed class MainFormV4 : Form
         bool ha = _page == Page.Dashboard && Hit(ActionRect, x, y) && !_busy;
         bool hg = ((_page == Page.Dashboard && Hit(GuardHitRect, x, y)) || (_page == Page.Settings && Hit(RectangleF.Inflate(SettingsGuardRow(), 0, -2), x, y))) && CanEdit;
         bool hv = _page == Page.Dashboard && Hit(ViewAllRect, x, y);
-        bool hr = _page == Page.Programs && Hit(RefreshRect, x, y) && !_busy;
+        bool hr = _page == Page.Programs && Hit(RefreshRect, x, y) && !_busy && !_refreshing;
         bool hhl = _page == Page.History && Hit(HistoryLogsRect, x, y), hhd = _page == Page.History && Hit(HistoryDataRect, x, y);
         bool hsl = _page == Page.Settings && Hit(SettingsLogsRect, x, y), hsd = _page == Page.Settings && Hit(SettingsDataRect, x, y), hsg = _page == Page.Settings && Hit(SettingsGuardRow(), x, y) && CanEdit;
-        int hrw = ProgramIndexAt(x, y);
+        int hrw = _refreshing ? -1 : ProgramIndexAt(x, y);
         bool changed = nav != _hoverNav || hc != _hoverClose || hm != _hoverMin || hx != _hoverMax || hn != _hoverNotify || hs != _hoverSettingsNav || ha != _hoverAction || hg != _hoverGuard || hv != _hoverViewAll || hr != _hoverRefresh || hhl != _hoverHistoryLogs || hhd != _hoverHistoryData || hsl != _hoverSettingsLogs || hsd != _hoverSettingsData || hsg != _hoverSettingsGuard || hrw != _hoverRow;
         _hoverNav = nav; _hoverClose = hc; _hoverMin = hm; _hoverMax = hx; _hoverNotify = hn; _hoverSettingsNav = hs; _hoverAction = ha; _hoverGuard = hg || hsg; _hoverViewAll = hv; _hoverRefresh = hr; _hoverHistoryLogs = hhl; _hoverHistoryData = hhd; _hoverSettingsLogs = hsl; _hoverSettingsData = hsd; _hoverSettingsGuard = hsg; _hoverRow = hrw;
         Cursor = (nav >= 0 || hc || hm || hx || hn || hs || ha || hg || hv || hr || hhl || hhd || hsl || hsd || hsg || hrw >= 0) ? Cursors.Hand : Cursors.Default;
@@ -557,7 +627,7 @@ internal sealed class MainFormV4 : Form
             }
             else if (_page == Page.Programs)
             {
-                if (Hit(RefreshRect, x, y)) { ManualRefresh(); return; }
+                if (Hit(RefreshRect, x, y)) { _ = ManualRefreshAsync(); return; }
                 int row = ProgramIndexAt(x, y);
                 if (row >= 0) { ToggleProgram(_scan.Programs[row]); return; }
             }
@@ -676,7 +746,7 @@ internal sealed class MainFormV4 : Form
         else if (_hoverSettingsNav) Theme.FillRound(g, Theme.Hex("#29494A"), sr, 13);
         DrawNavIcon(g, 5, Theme.R(sr.X + 17, sr.Y + 12, 20, 20), sActive ? Mint : Theme.Hex("#B2CBC6"));
         Theme.DrawText(g, "设置", sActive ? FNavBold : FNav, sActive ? Ink : Theme.Hex("#B2CBC6"), Theme.R(sr.X + 48, sr.Y - 0.5f, 140, sr.Height), StringAlignment.Near, StringAlignment.Center, false, false);
-        Theme.DrawText(g, "v0.4.2", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "v0.4.3", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
     }
 
     private static void DrawNavIcon(Graphics g, int kind, RectangleF r, Color c)
@@ -1018,9 +1088,26 @@ internal sealed class MainFormV4 : Form
         var card = Theme.R(MainX, TopY, MainW, PageBottom - TopY);
         Theme.FillRound(g, Card, card, 20); Theme.StrokeRound(g, CardLine, RectangleF.Inflate(card, -0.5f, -0.5f), 20, 1f);
         int selected = _scan.Programs.Count(p => p.Selected);
-        Theme.DrawText(g, $"已选 {selected} 个程序", Theme.F(21, FontStyle.Bold), Ink, Theme.R(card.X + 24, card.Y + 12, 260, 32), StringAlignment.Near, StringAlignment.Center, false, false);
-        Theme.DrawText(g, $"私有提交 {Format.Bytes(_scan.SelectedPrivateMemory)} · 工作集 {Format.Bytes(_scan.SelectedMemory)} · 点击行可切换，设置自动保存", FCardSub, Muted, Theme.R(card.X + 24, card.Y + 43, card.Width - 174, 20), StringAlignment.Near, StringAlignment.Center, false, true);
-        PaintSmallButton(g, RefreshRect, _busy ? "刷新中" : "刷新扫描", _hoverRefresh, enabled: !_busy);
+        if (_refreshing)
+        {
+            Theme.DrawText(g, "正在扫描后台程序…", Theme.F(21, FontStyle.Bold), Mint, Theme.R(card.X + 24, card.Y + 12, 320, 32), StringAlignment.Near, StringAlignment.Center, false, false);
+            Theme.DrawText(g, "正在重新枚举进程、内存与选择状态，请稍候…", FCardSub, Theme.Hex("#BBD9D0"), Theme.R(card.X + 24, card.Y + 43, card.Width - 174, 20), StringAlignment.Near, StringAlignment.Center, false, true);
+        }
+        else
+        {
+            Theme.DrawText(g, $"已选 {selected} 个程序", Theme.F(21, FontStyle.Bold), Ink, Theme.R(card.X + 24, card.Y + 12, 260, 32), StringAlignment.Near, StringAlignment.Center, false, false);
+            Theme.DrawText(g, $"私有提交 {Format.Bytes(_scan.SelectedPrivateMemory)} · 工作集 {Format.Bytes(_scan.SelectedMemory)} · 点击行可切换，设置自动保存", FCardSub, Muted, Theme.R(card.X + 24, card.Y + 43, card.Width - 174, 20), StringAlignment.Near, StringAlignment.Center, false, true);
+        }
+        PaintSmallButton(g, RefreshRect, _refreshing ? "扫描中" : (_busy ? "处理中" : "刷新扫描"), _hoverRefresh, enabled: !_busy && !_refreshing, spinnerAngle: _refreshing ? _spinAngle : -1);
+        if (!_refreshing && !string.IsNullOrEmpty(_refreshFeedback))
+        {
+            Color fb = _refreshFeedbackError ? Orange : Mint;
+            float pillW = 380f;
+            var pill = Theme.R(RefreshRect.X - 12 - pillW, card.Y + 13, pillW, 30);
+            Theme.FillRound(g, A(fb, 22), pill, 15);
+            Theme.StrokeRound(g, A(fb, 72), RectangleF.Inflate(pill, -0.5f, -0.5f), 15, 1f);
+            Theme.DrawText(g, _refreshFeedback, FCardSub, fb, Theme.R(pill.X + 10, pill.Y - 0.5f, pill.Width - 20, pill.Height), StringAlignment.Center, StringAlignment.Center, false, true);
+        }
         float hx = card.X + 24, hy = card.Y + 66;
         float headerRw = MainW - 36, headerRx = card.X + 18;
         float hMemRight = headerRx + headerRw * 0.58f;
@@ -1071,12 +1158,20 @@ internal sealed class MainFormV4 : Form
         }
     }
 
-    private static void PaintSmallButton(Graphics g, RectangleF r, string caption, bool hover, bool enabled = true)
+    private static void PaintSmallButton(Graphics g, RectangleF r, string caption, bool hover, bool enabled = true, int spinnerAngle = -1)
     {
-        Color bg = !enabled ? Theme.Hex("#1B3031") : hover ? Theme.Hex("#2E5150") : Theme.Hex("#223E3F");
-        Color border = !enabled ? Theme.Hex("#294344") : hover ? A(Mint, 125) : Theme.Hex("#3A6060");
+        bool spinning = spinnerAngle >= 0;
+        Color bg = spinning ? Theme.Hex("#214846") : !enabled ? Theme.Hex("#1B3031") : hover ? Theme.Hex("#2E5150") : Theme.Hex("#223E3F");
+        Color border = spinning ? A(Mint, 160) : !enabled ? Theme.Hex("#294344") : hover ? A(Mint, 125) : Theme.Hex("#3A6060");
         Theme.FillRound(g, bg, r, 10); Theme.StrokeRound(g, border, RectangleF.Inflate(r, -0.5f, -0.5f), 10, 1f);
-        Theme.DrawText(g, caption, FRowBold, !enabled ? Subtle : hover ? Mint : Theme.Hex("#D9EBE5"), r, StringAlignment.Center, StringAlignment.Center, false, false);
+        if (spinning)
+        {
+            var sr = Theme.R(r.X + 12, r.Y + r.Height / 2f - 5f, 10, 10);
+            using var spin = new Pen(Mint, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawArc(spin, sr.X, sr.Y, sr.Width, sr.Height, spinnerAngle, 250);
+            Theme.DrawText(g, caption, FRowBold, Mint, Theme.R(r.X + 9, r.Y - 0.5f, r.Width - 4, r.Height), StringAlignment.Center, StringAlignment.Center, false, false);
+        }
+        else Theme.DrawText(g, caption, FRowBold, !enabled ? Subtle : hover ? Mint : Theme.Hex("#D9EBE5"), r, StringAlignment.Center, StringAlignment.Center, false, false);
     }
 
     // ------------------------------------------------------------------ history page
@@ -1189,7 +1284,7 @@ internal sealed class MainFormV4 : Form
         PaintSmallButton(g, SettingsLogsRect, "打开日志文件夹", _hoverSettingsLogs);
         PaintSmallButton(g, SettingsDataRect, "打开数据目录", _hoverSettingsData);
         using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 646, card.Right - 24, 646);
-        Theme.DrawText(g, "清场 GameClear  v0.4.2", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "清场 GameClear  v0.4.3", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "本地运行 · 不上传数据 · 可随时手动解除限制", FSmall, Muted, Theme.R(card.X + 36, 695, 620, 22), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "程序设置保存在当前用户的本地应用数据目录", FSmall, Subtle, Theme.R(card.Right - 390, 680, 354, 24), StringAlignment.Far, StringAlignment.Center, false, true);
     }

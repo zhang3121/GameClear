@@ -31,7 +31,7 @@ internal static class Program
                 SingleInstance.SignalExisting();
                 return;
             }
-            AppLog.Info($"GameClear v0.4.2 starting | admin={Elevation.IsAdministrator()} | dpiScale={Theme.Scale:0.###} | pid={Environment.ProcessId} | args={string.Join(" ", args)}");
+            AppLog.Info($"GameClear v0.4.3 starting | admin={Elevation.IsAdministrator()} | dpiScale={Theme.Scale:0.###} | pid={Environment.ProcessId} | args={string.Join(" ", args)}");
             Application.Run(new MainFormV4(args, single));
         }
         catch (Exception ex)
