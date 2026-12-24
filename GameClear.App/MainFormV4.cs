@@ -1,0 +1,1238 @@
+using System.Diagnostics;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Text.Json;
+using GameClear.Core;
+
+namespace GameClear.App;
+
+/// <summary>v0.4.2 dashboard shell: fixed teal sidebar + responsive live information area.</summary>
+internal sealed class MainFormV4 : Form
+{
+    private enum Page { Dashboard = 0, Programs = 1, History = 2, Rules = 3, Settings = 4 }
+
+    private const float SidebarW = 236f, TopY = 94f, TopH = 190f, MidY = 302f, MidH = 152f, BottomY = 472f;
+    private const float TopGap = 16f, MinVirtualWidth = 1060f, MinVirtualHeight = 740f, MaxVirtualWidth = 1400f;
+    private float VW => ClientSize.Width / Theme.Scale;
+    private float VH => ClientSize.Height / Theme.Scale;
+    private float MainW => Math.Clamp(VW - SidebarW - 64f, 700f, Math.Min(MaxVirtualWidth, VW - SidebarW - 32f));
+    private float MainX => SidebarW + (VW - SidebarW - MainW) / 2f;
+    private float MainRight => MainX + MainW;
+    private float BottomH => Math.Max(216f, VH - BottomY - 32f);
+    private float PageBottom => VH - 32f;
+    private float TopLeftW => Math.Clamp(MainW * 0.48f, 340f, 600f);
+    private float TopRightX => MainX + TopLeftW + TopGap;
+    private float TopRightW => MainW - TopLeftW - TopGap;
+    private float SummaryW => Math.Clamp(MainW * 0.493f, 350f, 700f);
+    private float HardwareX => MainX + SummaryW + TopGap;
+    private float HardwareW => MainW - SummaryW - TopGap;
+    private RectangleF CloseRect => Theme.R(VW - 60, 10, 44, 40);
+    private RectangleF MaxRect => Theme.R(VW - 104, 10, 44, 40);
+    private RectangleF MinRect => Theme.R(VW - 148, 10, 44, 40);
+    private RectangleF NotifyRect => Theme.R(14, VH - 136, 208, 44);
+    private RectangleF SettingsNavRect => Theme.R(14, VH - 84, 208, 44);
+    private RectangleF ActionRect => Theme.R(MainX + 24, TopY + 132, 188, 42);
+    private RectangleF GuardHitRect => new(TopRightX, TopY, TopRightW, TopH);
+    private RectangleF ViewAllRect => Theme.R(MainX + SummaryW - 128, BottomY + 15, 104, 30);
+    private RectangleF RefreshRect => Theme.R(MainRight - 122, 98, 98, 34);
+    private RectangleF HistoryLogsRect => Theme.R(MainRight - 334, 108, 146, 38);
+    private RectangleF HistoryDataRect => Theme.R(MainRight - 176, 108, 150, 38);
+    private RectangleF SettingsLogsRect => Theme.R(MainX + 36, 572, 170, 42);
+    private RectangleF SettingsDataRect => Theme.R(MainX + 222, 572, 170, 42);
+
+    private static readonly Color BgA = Theme.Hex("#1D3A3B"), BgB = Theme.Hex("#132829");
+    private static readonly Color SideA = Theme.Hex("#224042"), SideB = Theme.Hex("#183435");
+    private static readonly Color Card = Theme.Hex("#142425"), CardHover = Theme.Hex("#192D2E"), RowBg = Theme.Hex("#182B2C"), RowHover = Theme.Hex("#223C3C");
+    private static readonly Color CardLine = Theme.Hex("#223C3C"), Ink = Theme.Hex("#F2F8F5"), Muted = Theme.Hex("#9DB8B3"), Subtle = Theme.Hex("#6F938E");
+    private static readonly Color Mint = Theme.Hex("#52E4B8"), MintDeep = Theme.Hex("#1DC9B3"), Orange = Theme.Hex("#FFB866"), Red = Theme.Hex("#FF7E8C"), Blue = Theme.Hex("#5B9AFF"), Purple = Theme.Hex("#9194FF");
+    private static readonly Font FRegular = Theme.F(15), FSmall = Theme.F(13), FTiny = Theme.F(11.5f, FontStyle.Bold), FTinyRegular = Theme.F(11.5f);
+    private static readonly Font FNav = Theme.F(16.5f), FNavBold = Theme.F(16.5f, FontStyle.Bold), FTitle = Theme.F(26, FontStyle.Bold);
+    private static readonly Font FCardLabel = Theme.F(14), FBig = Theme.F(32, FontStyle.Bold), FCardValue = Theme.F(31, FontStyle.Bold), FCardUnit = Theme.F(15, FontStyle.Bold);
+    private static readonly Font FSub = Theme.F(14), FCardSub = Theme.F(12.5f), FListName = Theme.F(15, FontStyle.Bold), FListSmall = Theme.F(12), FButton = Theme.F(15, FontStyle.Bold), FRowBold = Theme.F(13.5f, FontStyle.Bold);
+
+    private readonly string[] _args;
+    private readonly AppSettings _settings;
+    private readonly SessionEngine _engine;
+    private readonly SingleInstance _single;
+    private readonly NotifyIcon _tray;
+    private readonly ContextMenuStrip _menu;
+    private readonly ToolStripMenuItem _menuToggle;
+    private readonly Icon _appIcon;
+    private readonly System.Windows.Forms.Timer _timer;
+    private readonly ToolTip _tip;
+    private Page _page = Page.Dashboard;
+    private ScanSnapshot _scan = new();
+    private MemorySnapshot _memory;
+    private GpuSnapshot _gpu = GpuSnapshot.Unavailable;
+    private string _powerName = "高性能";
+    private StartResult? _lastStart;
+    private RestoreResult? _lastRestore;
+    private readonly HashSet<string> _restoredIds = new(StringComparer.OrdinalIgnoreCase);
+    private double _gpuBefore;
+    private bool _busy;
+    private string _busyLabel = "";
+    private string _notice = "";
+    private bool _noticeIsError, _justRestored, _exitingForElevation, _reallyExit, _hotkeyOk, _recoveryPromptScheduled, _startQueued;
+    private DateTime _lastStartRequested = DateTime.MinValue;
+    private int _programScroll, _hoverNav = -1, _hoverRow = -1;
+    private bool _dragging;
+    private Point _dragStartCursor, _dragStartLocation;
+    private bool _hoverClose, _hoverMin, _hoverAction, _hoverGuard, _hoverViewAll, _hoverNotify, _hoverSettingsNav, _hoverRefresh;
+    private bool _hoverMax;
+    private bool _hoverHistoryLogs, _hoverHistoryData, _hoverSettingsLogs, _hoverSettingsData, _hoverSettingsGuard;
+    private List<HistoryRow>? _historyRows;
+    private const int HotkeyId = 0x4743;
+
+    private sealed class HistoryRow { public DateTime Started; public int Programs; public int Recloses; }
+
+    internal MainFormV4(string[] args, SingleInstance single)
+    {
+        _args = args;
+        _single = single;
+        _single.ShowRequested += OnShowExistingRequested;
+        _settings = SettingsStore.Load();
+        _engine = new SessionEngine(_settings, applySystemTweaks: true);
+        _engine.Changed += OnEngineChanged;
+        AppPaths.Ensure();
+        AutoScaleMode = AutoScaleMode.None;
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.CenterScreen;
+        MinimumSize = new Size((int)Math.Round(MinVirtualWidth * Theme.Scale), (int)Math.Round(MinVirtualHeight * Theme.Scale));
+        ClientSize = new Size((int)Math.Round(1180f * Theme.Scale), (int)Math.Round(800f * Theme.Scale));
+        BackColor = BgB;
+        ForeColor = Ink;
+        Text = "清场 GameClear";
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        _appIcon = BuildAppIcon();
+        Icon = _appIcon;
+        _tip = new ToolTip { AutoPopDelay = 12000, InitialDelay = 350, ReshowDelay = 100 };
+        try { _tip.BackColor = Theme.Hex("#203D3D"); _tip.ForeColor = Ink; } catch { }
+        _menuToggle = new ToolStripMenuItem("一键清场", null, async (_, _) => await HandlePrimaryAsync()) { Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold) };
+        var open = new ToolStripMenuItem("打开清场主界面", null, (_, _) => ShowFromTray()) { Font = new Font("Microsoft YaHei UI", 9.5f) };
+        var exit = new ToolStripMenuItem("退出", null, async (_, _) => await ExitFromTrayAsync()) { Font = new Font("Microsoft YaHei UI", 9.5f) };
+        _menu = new ContextMenuStrip { Renderer = new TealMenuRenderer(), BackColor = Theme.Hex("#1C3536"), ForeColor = Ink, ShowImageMargin = false, Padding = new Padding(4) };
+        _menu.Items.AddRange([_menuToggle, open, new ToolStripSeparator(), exit]);
+        _tray = new NotifyIcon { Icon = _appIcon, Text = "清场 · 待机", Visible = true, ContextMenuStrip = _menu };
+        _tray.DoubleClick += (_, _) => ShowFromTray();
+        _tray.BalloonTipClicked += (_, _) => ShowFromTray();
+        _timer = new System.Windows.Forms.Timer { Interval = 1000 };
+        _timer.Tick += (_, _) => OnTick();
+        Rescan(false);
+        _memory = NativeMethods.ReadMemory();
+        _gpu = MetricsService.ReadGpu();
+        try { _powerName = PowerManager.QueryActiveScheme().Name; } catch { }
+        UpdateTray();
+        _timer.Start();
+    }
+
+    private static Rectangle P(float x, float y, float w, float h) => new((int)Math.Round(x * Theme.Scale), (int)Math.Round(y * Theme.Scale), (int)Math.Round(w * Theme.Scale), (int)Math.Round(h * Theme.Scale));
+    private static bool Hit(RectangleF r, float x, float y) => x >= r.X && x <= r.Right && y >= r.Y && y <= r.Bottom;
+    private static RectangleF NavRect(int i) => Theme.R(14, 112 + i * 53, 208, 46);
+    private static Color A(Color c, int alpha) => Color.FromArgb(Math.Clamp(alpha, 0, 255), c);
+
+    protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ClassStyle |= 0x20000; return cp; } }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        NativeUi.EnableRoundedCorners(Handle);
+        NativeUi.EnableDarkTitleBar(Handle);
+        NativeUi.AllowShowMessages(Handle);
+        _hotkeyOk = NativeUi.RegisterHotKey(Handle, HotkeyId, NativeUi.ModControl | NativeUi.ModAlt, NativeUi.VkG);
+        AppLog.Info(_hotkeyOk ? "Hotkey registered: Ctrl+Alt+G" : "Hotkey Ctrl+Alt+G could not be registered");
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e) { if (_hotkeyOk) NativeUi.UnregisterHotKey(Handle, HotkeyId); base.OnHandleDestroyed(e); }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x0084 && WindowState == FormWindowState.Normal) // WM_NCHITTEST: native eight-direction resize
+        {
+            long lp = m.LParam.ToInt64();
+            int sx = unchecked((short)(lp & 0xFFFF));
+            int sy = unchecked((short)((lp >> 16) & 0xFFFF));
+            Point pt = PointToClient(new Point(sx, sy));
+            int b = Math.Max(5, (int)Math.Round(7 * Theme.Scale));
+            bool left = pt.X <= b, right = pt.X >= ClientSize.Width - b, top = pt.Y <= b, bottom = pt.Y >= ClientSize.Height - b;
+            if (left || right || top || bottom)
+            {
+                int code = left && top ? 13 : right && top ? 14 : left && bottom ? 16 : right && bottom ? 17 : left ? 10 : right ? 11 : top ? 12 : 15;
+                m.Result = (IntPtr)code;
+                return;
+            }
+        }
+        if (m.Msg == NativeUi.WmHotkey && m.WParam.ToInt64() == HotkeyId) { _ = HandlePrimaryAsync(); return; }
+        if (NativeUi.ShowExistingMessage != 0 && (uint)m.Msg == NativeUi.ShowExistingMessage) { ShowFromTray(); return; }
+        base.WndProc(ref m);
+    }
+
+    private void OnShowExistingRequested()
+    {
+        try { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(ShowFromTray)); } catch { }
+    }
+
+    protected override async void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        _ = RefreshMetricsAsync();
+        if (!_startQueued && (_args.Contains("--elevated-start") || _args.Contains("--elevated-restore")))
+        {
+            _startQueued = true;
+            BeginInvoke(async () =>
+            {
+                if (_args.Contains("--elevated-restore"))
+                {
+                    if (_engine.PendingRecovery != null) await RestoreCoreAsync(true);
+                }
+                else await StartSessionCoreAsync();
+            });
+        }
+        else if (_engine.PendingRecovery != null && !_recoveryPromptScheduled)
+        {
+            _recoveryPromptScheduled = true;
+            BeginInvoke(() => PromptRecovery());
+        }
+    }
+
+    private async Task RefreshMetricsAsync()
+    {
+        try
+        {
+            var mem = await Task.Run(NativeMethods.ReadMemory);
+            var gpu = await Task.Run(MetricsService.ReadGpu);
+            _memory = mem; _gpu = gpu;
+            Invalidate();
+        }
+        catch { }
+    }
+
+    private void OnTick()
+    {
+        try
+        {
+            _memory = NativeMethods.ReadMemory();
+            _gpu = MetricsService.ReadGpu();
+            UpdateTray();
+            Invalidate();
+        }
+        catch (Exception ex) { AppLog.Error("刷新指标失败", ex); }
+    }
+
+    private void Rescan(bool clearRestoreState)
+    {
+        try
+        {
+            _scan = ProcessScanner.Scan(_settings);
+            _programScroll = Math.Clamp(_programScroll, 0, Math.Max(0, _scan.Programs.Count - VisibleProgramRows()));
+            if (clearRestoreState) { _justRestored = false; _lastRestore = null; _restoredIds.Clear(); _notice = ""; }
+        }
+        catch (Exception ex) { AppLog.Error("扫描程序失败", ex); _notice = "扫描程序失败：" + ex.Message; _noticeIsError = true; }
+    }
+
+    private void SwitchPage(Page page) { _page = page; _hoverNav = -1; _hoverRow = -1; if (page == Page.History) _historyRows = null; Invalidate(); }
+    private bool CanEdit => !_busy && _engine.State == SessionState.Idle && _engine.PendingRecovery == null;
+
+    private void ToggleProgram(ProgramInfo p)
+    {
+        if (!CanEdit) return;
+        p.Selected = !p.Selected;
+        if (p.AutoClean) { if (p.Selected) _settings.DisabledAutoIds.Remove(p.Id); else _settings.DisabledAutoIds.Add(p.Id); }
+        else { if (p.Selected) _settings.EnabledOptionalIds.Add(p.Id); else _settings.EnabledOptionalIds.Remove(p.Id); }
+        SettingsStore.Save(_settings);
+        _justRestored = false; _notice = ""; _noticeIsError = false;
+        AppLog.Info($"Selection changed: {p.Id} selected={p.Selected}");
+        Invalidate();
+    }
+
+    private void ToggleGuard()
+    {
+        if (!CanEdit) return;
+        _settings.GuardRespawns = !_settings.GuardRespawns;
+        SettingsStore.Save(_settings);
+        AppLog.Info("Guard respawns = " + _settings.GuardRespawns);
+        Invalidate();
+    }
+
+    private void ManualRefresh()
+    {
+        if (_busy) return;
+        if (_engine.State == SessionState.Active) { _notice = "游戏模式开启期间不重新扫描；请先解除限制。"; _noticeIsError = false; _justRestored = false; Invalidate(); return; }
+        Rescan(true); _ = RefreshMetricsAsync(); Invalidate();
+    }
+
+    private async Task HandlePrimaryAsync()
+    {
+        if (_busy) return;
+        if (_engine.State == SessionState.Active) { await RestoreCoreAsync(false); return; }
+        if (_engine.State != SessionState.Idle) return;
+        if (_engine.PendingRecovery != null) { PromptRecovery(); return; }
+        if ((DateTime.UtcNow - _lastStartRequested).TotalMilliseconds < 500) return;
+        _lastStartRequested = DateTime.UtcNow;
+        _justRestored = false; _notice = ""; _noticeIsError = false;
+        Rescan(false); _memory = NativeMethods.ReadMemory(); _gpu = MetricsService.ReadGpu(); Invalidate();
+        var selected = _scan.Programs.Where(p => p.Selected).ToList();
+        if (selected.Count == 0)
+        {
+            _notice = "当前没有可清场的程序。请到“清场清单”勾选其他程序。"; _noticeIsError = true; Invalidate(); return;
+        }
+        string signature = ProcessScanner.Signature(selected);
+        if (!string.Equals(signature, _settings.AcknowledgedSignature, StringComparison.Ordinal))
+        {
+            string lines = string.Join("\n", selected.Select(p =>
+            {
+                long footprint = p.PrivateBytes > 0 ? p.PrivateBytes : p.WorkingSetBytes;
+                return $"  ·  {p.DisplayName}    {Format.Bytes(footprint)}{(p.Guard ? "" : "    [只关一次]")}";
+            }));
+            string message = $"本次将强制关闭以下 {selected.Count} 个程序（数字为私有提交内存）：\n\n{lines}\n\n未保存的标签页、文档、聊天、AI 任务或模拟器进度可能丢失。标为“只关一次”的服务/覆盖层/模拟器类程序如果自动重启，不会被反复结束。解除后会尝试重新打开普通应用，但不会恢复未保存内容。";
+            using var dialog = new DarkDialog("开始前，请确认本次清场", message, "开始清场", "取消");
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            _settings.AcknowledgedSignature = signature;
+            SettingsStore.Save(_settings);
+        }
+        if (!Elevation.IsAdministrator())
+        {
+            if (!Elevation.RelaunchElevated("--elevated-start")) { _notice = "需要管理员权限才能开启游戏模式。请在 Windows 提示中选择“是”。"; _noticeIsError = true; Invalidate(); return; }
+            ExitForElevation(); return;
+        }
+        await StartSessionCoreAsync();
+    }
+
+    private async Task StartSessionCoreAsync()
+    {
+        if (_busy || _engine.State != SessionState.Idle || _engine.PendingRecovery != null) return;
+        var selected = _scan.Programs.Where(p => p.Selected).ToList();
+        if (selected.Count == 0) { _notice = "当前没有可清场的程序。"; _noticeIsError = true; Invalidate(); return; }
+        _busy = true; _busyLabel = "正在清场…"; _justRestored = false; _lastRestore = null; _restoredIds.Clear(); Invalidate();
+        try
+        {
+            var result = await Task.Run(() => _engine.Start(selected));
+            _lastStart = result; _gpuBefore = _engine.Journal?.GpuUsedBefore ?? 0; _notice = ""; _noticeIsError = false;
+        }
+        catch (Exception ex) { AppLog.Error("开启游戏会话失败", ex); _notice = "清场失败：" + ex.Message; _noticeIsError = true; }
+        finally
+        {
+            _busy = false; _busyLabel = "";
+            try { _powerName = PowerManager.QueryActiveScheme().Name; } catch { }
+            Invalidate(); UpdateTray();
+            await RefreshMetricsAsync();
+            if (_engine.State == SessionState.Active && _tray.Visible)
+            {
+                _tray.BalloonTipTitle = "清场完成，游戏模式已开启";
+                _tray.BalloonTipText = $"已关闭 {_engine.Journal?.Programs.Count(p => p.KilledCount > 0) ?? 0} 个程序。玩完后点击“解除限制”或按 Ctrl+Alt+G。";
+                _tray.ShowBalloonTip(2500);
+            }
+        }
+    }
+
+    private async Task RestoreCoreAsync(bool recovered)
+    {
+        if (_busy) return;
+        if (!recovered && _engine.State != SessionState.Active) return;
+        if (recovered && _engine.PendingRecovery == null) return;
+        _busy = true; _busyLabel = "正在解除限制…"; Invalidate();
+        var idsBefore = recovered && _engine.PendingRecovery != null
+            ? _engine.PendingRecovery.Programs.Where(p => p.KilledCount > 0).Select(p => p.Id).ToList()
+            : _engine.Journal?.Programs.Where(p => p.KilledCount > 0).Select(p => p.Id).ToList() ?? [];
+        try
+        {
+            RestoreResult result = await Task.Run(() => recovered ? _engine.RestoreRecovered() : _engine.Restore());
+            _lastRestore = result; _justRestored = true; _notice = ""; _noticeIsError = false; _restoredIds.Clear(); _restoredIds.UnionWith(idsBefore); _historyRows = null;
+            try { _powerName = PowerManager.QueryActiveScheme().Name; } catch { }
+            if (_tray.Visible)
+            {
+                _tray.BalloonTipTitle = "清场已解除，已恢复正常";
+                _tray.BalloonTipText = result.FailedToReopen.Count > 0 ? $"系统设置已还原；{result.FailedToReopen.Count} 个程序需要你手动打开。" : $"系统设置已还原，已重新打开 {result.Reopened.Count} 个程序。";
+                _tray.ShowBalloonTip(2300);
+            }
+        }
+        catch (Exception ex) { AppLog.Error("解除限制失败", ex); _notice = "解除限制时出错：" + ex.Message; _noticeIsError = true; _justRestored = false; }
+        finally { _busy = false; _busyLabel = ""; Invalidate(); UpdateTray(); await RefreshMetricsAsync(); }
+    }
+
+    private void PromptRecovery()
+    {
+        if (_busy || _engine.PendingRecovery == null) return;
+        var pending = _engine.PendingRecovery;
+        string time = pending.StartedUtc.ToLocalTime().ToString("MM-dd HH:mm");
+        string msg = $"上次游戏会话（{time} 开启）没有正常解除，系统可能仍在用当时的游戏设置。\n\n现在恢复原来的电源方案和游戏模式，并尝试重新打开记录在案的 {pending.Programs.Count(p => p.KilledCount > 0 && p.Relaunch)} 个程序吗？";
+        using var dialog = new DarkDialog("发现未解除的游戏会话", msg, "立即恢复", "稍后");
+        if (dialog.ShowDialog(this) != DialogResult.OK) { Invalidate(); return; }
+        if (!Elevation.IsAdministrator())
+        {
+            if (!Elevation.RelaunchElevated("--elevated-restore")) { _notice = "恢复系统设置需要管理员权限。"; _noticeIsError = true; Invalidate(); return; }
+            ExitForElevation(); return;
+        }
+        _ = RestoreCoreAsync(true);
+    }
+
+    private void ExitForElevation()
+    {
+        _exitingForElevation = true; _timer.Stop(); _tray.Visible = false; Close();
+    }
+
+    private void OnEngineChanged(object? sender, EventArgs e)
+    {
+        try
+        {
+            if (!IsHandleCreated || IsDisposed) return;
+            BeginInvoke(() => { if (!IsDisposed) { _historyRows = null; Invalidate(); UpdateTray(); } });
+        }
+        catch { }
+    }
+
+    // ------------------------------------------------------------------ tray / window
+    private void UpdateTray()
+    {
+        try
+        {
+            if (_busy) { _tray.Text = "清场 · " + _busyLabel; _menuToggle.Text = _busyLabel; }
+            else if (_engine.State == SessionState.Active && _engine.Journal != null)
+            {
+                var elapsed = DateTime.UtcNow - _engine.Journal.StartedUtc;
+                string t = elapsed.TotalHours >= 1 ? $"{(int)elapsed.TotalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}" : $"{elapsed.Minutes:00}:{elapsed.Seconds:00}";
+                _tray.Text = $"清场 · 已开启 {t}";
+                _menuToggle.Text = "解除限制 · 恢复正常";
+            }
+            else if (_engine.PendingRecovery != null) { _tray.Text = "清场 · 等待恢复上次会话"; _menuToggle.Text = "恢复上次会话"; }
+            else { _tray.Text = "清场 · 待机"; _menuToggle.Text = "一键清场"; }
+        }
+        catch { }
+    }
+
+    private void MinimizeToTaskbar(bool hint)
+    {
+        if (!Visible) Show();
+        ShowInTaskbar = true;
+        WindowState = FormWindowState.Minimized;
+        if (hint && _engine.State == SessionState.Active && !_settings.MinimizeToTrayHintShown)
+        {
+            _settings.MinimizeToTrayHintShown = true;
+            SettingsStore.Save(_settings);
+            _tray.ShowBalloonTip(2800, "清场已最小化到任务栏，游戏模式仍在运行", "点击任务栏上的清场图标、再次启动清场、双击托盘图标或按 Ctrl+Alt+G 都能找回并解除限制。", ToolTipIcon.Info);
+        }
+    }
+
+    private void ToggleMaximize()
+    {
+        if (WindowState == FormWindowState.Maximized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+        else
+        {
+            MaximizedBounds = Screen.FromControl(this).WorkingArea;
+            WindowState = FormWindowState.Maximized;
+        }
+        Invalidate();
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        _hoverRow = -1;
+        _programScroll = Math.Clamp(_programScroll, 0, Math.Max(0, _scan.Programs.Count - VisibleProgramRows()));
+        Invalidate();
+    }
+
+    protected override void OnResizeEnd(EventArgs e)
+    {
+        base.OnResizeEnd(e);
+        Invalidate();
+    }
+
+    private void ShowFromTray()
+    {
+        if (IsDisposed) return;
+        ShowInTaskbar = true;
+        if (!Visible) Show();
+        WindowState = FormWindowState.Normal;
+        Show(); BringToFront(); Activate(); TopMost = true; TopMost = false;
+        NativeUi.SetForegroundWindow(Handle);
+        if (!Focused) NativeUi.FlashTaskbar(Handle);
+        Invalidate();
+    }
+
+    private async Task ExitFromTrayAsync()
+    {
+        if (_busy) return;
+        if (_engine.State == SessionState.Active) { await RestoreCoreAsync(false); if (_engine.State != SessionState.Idle) return; }
+        _reallyExit = true; _timer.Stop(); _tray.Visible = false; Close();
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (_reallyExit || _exitingForElevation) { _timer.Stop(); _tray.Visible = false; base.OnFormClosing(e); return; }
+        if (_busy) { e.Cancel = true; return; }
+        if (_engine.State == SessionState.Active) { e.Cancel = true; MinimizeToTaskbar(true); return; }
+        _reallyExit = true; _timer.Stop(); _tray.Visible = false; base.OnFormClosing(e);
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        _single.ShowRequested -= OnShowExistingRequested;
+        _timer.Dispose(); _tray.Dispose(); _menu.Dispose(); _engine.Dispose(); _tip.Dispose(); _appIcon.Dispose();
+        base.OnFormClosed(e);
+    }
+
+    private void OpenLogs() => OpenFolder(AppPaths.LogDirectory);
+    private void OpenData() => OpenFolder(AppPaths.DataDirectory);
+    private static void OpenFolder(string dir)
+    {
+        try { AppPaths.Ensure(); Directory.CreateDirectory(dir); Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dir + "\"") { UseShellExecute = true }); }
+        catch (Exception ex) { AppLog.Error("打开目录失败", ex); }
+    }
+
+    // ------------------------------------------------------------------ hit testing
+    private const float ProgramRowsTop = 184f;
+    private int VisibleProgramRows() => Math.Max(1, (int)((PageBottom - ProgramRowsTop - 12f) / 52f));
+    private int ProgramIndexAt(float x, float y)
+    {
+        if (_page != Page.Programs) return -1;
+        float rowsTop = ProgramRowsTop;
+        if (x < MainX + 18 || x > MainRight - 18 || y < rowsTop) return -1;
+        int idx = (int)((y - rowsTop) / 52f) + _programScroll;
+        if (idx < 0 || idx >= _scan.Programs.Count || idx >= _programScroll + VisibleProgramRows()) return -1;
+        return idx;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        if (_dragging)
+        {
+            // Use the global cursor position as the single source of truth.
+            // Window-relative mouse coordinates shift whenever the window moves,
+            // so feeding them back into Location causes oscillation/jitter.
+            Point cursor = Cursor.Position;
+            var area = Screen.FromPoint(cursor).WorkingArea;
+            int nx = _dragStartLocation.X + cursor.X - _dragStartCursor.X;
+            int ny = _dragStartLocation.Y + cursor.Y - _dragStartCursor.Y;
+            // Never let the title bar vanish completely outside the desktop.
+            nx = Math.Clamp(nx, area.Left - Width + 220, area.Right - 220);
+            ny = Math.Clamp(ny, area.Top, area.Bottom - 80);
+            Location = new Point(nx, ny);
+            return;
+        }
+        float x = e.X / Theme.Scale, y = e.Y / Theme.Scale;
+        int nav = -1; for (int i = 0; i < 4; i++) if (Hit(NavRect(i), x, y)) nav = i;
+        bool hc = Hit(CloseRect, x, y), hm = Hit(MinRect, x, y), hx = Hit(MaxRect, x, y);
+        bool hn = Hit(NotifyRect, x, y), hs = Hit(SettingsNavRect, x, y);
+        bool ha = _page == Page.Dashboard && Hit(ActionRect, x, y) && !_busy;
+        bool hg = ((_page == Page.Dashboard && Hit(GuardHitRect, x, y)) || (_page == Page.Settings && Hit(RectangleF.Inflate(SettingsGuardRow(), 0, -2), x, y))) && CanEdit;
+        bool hv = _page == Page.Dashboard && Hit(ViewAllRect, x, y);
+        bool hr = _page == Page.Programs && Hit(RefreshRect, x, y) && !_busy;
+        bool hhl = _page == Page.History && Hit(HistoryLogsRect, x, y), hhd = _page == Page.History && Hit(HistoryDataRect, x, y);
+        bool hsl = _page == Page.Settings && Hit(SettingsLogsRect, x, y), hsd = _page == Page.Settings && Hit(SettingsDataRect, x, y), hsg = _page == Page.Settings && Hit(SettingsGuardRow(), x, y) && CanEdit;
+        int hrw = ProgramIndexAt(x, y);
+        bool changed = nav != _hoverNav || hc != _hoverClose || hm != _hoverMin || hx != _hoverMax || hn != _hoverNotify || hs != _hoverSettingsNav || ha != _hoverAction || hg != _hoverGuard || hv != _hoverViewAll || hr != _hoverRefresh || hhl != _hoverHistoryLogs || hhd != _hoverHistoryData || hsl != _hoverSettingsLogs || hsd != _hoverSettingsData || hsg != _hoverSettingsGuard || hrw != _hoverRow;
+        _hoverNav = nav; _hoverClose = hc; _hoverMin = hm; _hoverMax = hx; _hoverNotify = hn; _hoverSettingsNav = hs; _hoverAction = ha; _hoverGuard = hg || hsg; _hoverViewAll = hv; _hoverRefresh = hr; _hoverHistoryLogs = hhl; _hoverHistoryData = hhd; _hoverSettingsLogs = hsl; _hoverSettingsData = hsd; _hoverSettingsGuard = hsg; _hoverRow = hrw;
+        Cursor = (nav >= 0 || hc || hm || hx || hn || hs || ha || hg || hv || hr || hhl || hhd || hsl || hsd || hsg || hrw >= 0) ? Cursors.Hand : Cursors.Default;
+        if (changed) Invalidate();
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        _hoverNav = -1; _hoverRow = -1; _hoverClose = _hoverMin = _hoverMax = _hoverAction = _hoverGuard = _hoverViewAll = _hoverNotify = _hoverSettingsNav = _hoverRefresh = false;
+        _hoverHistoryLogs = _hoverHistoryData = _hoverSettingsLogs = _hoverSettingsData = _hoverSettingsGuard = false;
+        Invalidate(); base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left)
+        {
+            float x = e.X / Theme.Scale, y = e.Y / Theme.Scale;
+            if (Hit(CloseRect, x, y)) { Close(); return; }
+            if (Hit(MinRect, x, y)) { MinimizeToTaskbar(true); return; }
+            if (Hit(MaxRect, x, y)) { ToggleMaximize(); return; }
+            for (int i = 0; i < 4; i++) if (Hit(NavRect(i), x, y)) { SwitchPage((Page)i); return; }
+            if (Hit(NotifyRect, x, y)) { OpenLogs(); return; }
+            if (Hit(SettingsNavRect, x, y)) { SwitchPage(Page.Settings); return; }
+            if (_page == Page.Dashboard)
+            {
+                if (Hit(ActionRect, x, y) && !_busy) { _ = HandlePrimaryAsync(); return; }
+                if (Hit(GuardHitRect, x, y)) { ToggleGuard(); return; }
+                if (Hit(ViewAllRect, x, y)) { SwitchPage(Page.Programs); return; }
+            }
+            else if (_page == Page.Programs)
+            {
+                if (Hit(RefreshRect, x, y)) { ManualRefresh(); return; }
+                int row = ProgramIndexAt(x, y);
+                if (row >= 0) { ToggleProgram(_scan.Programs[row]); return; }
+            }
+            else if (_page == Page.History)
+            {
+                if (Hit(HistoryLogsRect, x, y)) { OpenLogs(); return; }
+                if (Hit(HistoryDataRect, x, y)) { OpenData(); return; }
+            }
+            else if (_page == Page.Settings)
+            {
+                if (Hit(SettingsGuardRow(), x, y)) { ToggleGuard(); return; }
+                if (Hit(SettingsLogsRect, x, y)) { OpenLogs(); return; }
+                if (Hit(SettingsDataRect, x, y)) { OpenData(); return; }
+            }
+            if (y < 66 && e.Clicks >= 2) { ToggleMaximize(); return; }
+            if (WindowState == FormWindowState.Normal && (y < 66 || x < SidebarW))
+            {
+                _dragging = true;
+                _dragStartCursor = Cursor.Position;
+                _dragStartLocation = Location;
+                Capture = true;
+                return;
+            }
+        }
+        base.OnMouseDown(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if (_dragging)
+        {
+            _dragging = false;
+            Capture = false;
+            Invalidate();
+        }
+        base.OnMouseUp(e);
+    }
+
+    private RectangleF SettingsGuardRow() => Theme.R(MainX + 22, 184, MainW - 44, 76);
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        if (_page == Page.Programs)
+        {
+            int max = Math.Max(0, _scan.Programs.Count - VisibleProgramRows());
+            _programScroll = Math.Clamp(_programScroll - Math.Sign(e.Delta) * 3, 0, max);
+            _hoverRow = -1; Invalidate();
+        }
+        base.OnMouseWheel(e);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if ((e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) && !_busy) { _ = HandlePrimaryAsync(); e.Handled = true; }
+        base.OnKeyDown(e);
+    }
+
+    // ------------------------------------------------------------------ painting: shell
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var g = e.Graphics;
+        g.Clear(BgB);
+        Theme.Prepare(g);
+        using (var bg = new LinearGradientBrush(Theme.R(0, 0, VW, VH), BgA, BgB, 90f)) g.FillRectangle(bg, Theme.R(0, 0, VW, VH));
+        PaintSidebar(g);
+        string title = _page switch { Page.Dashboard => "仪表盘", Page.Programs => "清场清单", Page.History => "运行记录", Page.Rules => "清场规则", _ => "设置" };
+        Theme.DrawText(g, title, FTitle, Ink, Theme.R(MainX, 28, 360, 42), StringAlignment.Near, StringAlignment.Center, false, false);
+        if (_page == Page.Dashboard) PaintDashboard(g);
+        else if (_page == Page.Programs) PaintPrograms(g);
+        else if (_page == Page.History) PaintHistory(g);
+        else if (_page == Page.Rules) PaintRules(g);
+        else PaintSettings(g);
+        PaintWindowButtons(g);
+    }
+
+    private void PaintSidebar(Graphics g)
+    {
+        using (var sb = new LinearGradientBrush(Theme.R(0, 0, SidebarW, VH), SideA, SideB, 90f)) g.FillRectangle(sb, Theme.R(0, 0, SidebarW, VH));
+        using (var line = new Pen(A(Color.White, 16), 1f)) g.DrawLine(line, SidebarW - 0.5f, 18, SidebarW - 0.5f, VH - 18);
+        var logo = Theme.R(26, 24, 36, 36);
+        using (var grad = new LinearGradientBrush(logo, Theme.Hex("#7BFFD6"), Theme.Hex("#1AC7C5"), 45f))
+        using (var path = Theme.Round(logo, 11)) g.FillPath(grad, path);
+        using (var bolt = new SolidBrush(Theme.Hex("#06201B")))
+        {
+            g.FillPolygon(bolt, new[] { new PointF(50f, 28f), new PointF(35f, 44.5f), new PointF(43.5f, 44.5f), new PointF(40f, 56f), new PointF(55f, 39f), new PointF(46.5f, 39f) });
+        }
+        Theme.DrawText(g, "清场", Theme.F(25, FontStyle.Bold), Ink, Theme.R(74, 17, 130, 32), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "G A M E C L E A R", Theme.F(10.5f, FontStyle.Bold), Theme.Hex("#7CCFC1"), Theme.R(75, 46, 150, 15), StringAlignment.Near, StringAlignment.Center, false, false);
+        string[] labels = ["仪表盘", "清场清单", "运行记录", "清场规则"];
+        for (int i = 0; i < labels.Length; i++)
+        {
+            var r = NavRect(i);
+            bool active = (int)_page == i;
+            if (active) { Theme.FillRound(g, Theme.Hex("#3B5657"), r, 13); Theme.StrokeRound(g, A(Color.White, 26), RectangleF.Inflate(r, -0.5f, -0.5f), 13, 1f); }
+            else if (_hoverNav == i) Theme.FillRound(g, Theme.Hex("#29494A"), r, 13);
+            Color fg = active ? Ink : Theme.Hex("#B2CBC6");
+            DrawNavIcon(g, i, Theme.R(r.X + 17, r.Y + 13, 20, 20), active ? Mint : fg);
+            Theme.DrawText(g, labels[i], active ? FNavBold : FNav, fg, Theme.R(r.X + 48, r.Y - 0.5f, 148, r.Height), StringAlignment.Near, StringAlignment.Center, false, false);
+        }
+        // Bottom utility routes, mirroring the reference layout.
+        var nr = NotifyRect;
+        if (_hoverNotify) Theme.FillRound(g, Theme.Hex("#29494A"), nr, 13);
+        DrawNavIcon(g, 4, Theme.R(nr.X + 17, nr.Y + 12, 20, 20), Theme.Hex("#B2CBC6"));
+        Theme.DrawText(g, "通知", FNav, Theme.Hex("#B2CBC6"), Theme.R(nr.X + 48, nr.Y - 0.5f, 110, nr.Height), StringAlignment.Near, StringAlignment.Center, false, false);
+        int notes = ((_engine.State == SessionState.Active || _engine.PendingRecovery != null) ? 1 : 0) + (_noticeIsError ? 1 : 0);
+        if (notes > 0)
+        {
+            var badge = Theme.R(nr.X + 152, nr.Y + 10, 23, 23);
+            using var bb = new SolidBrush(Blue); g.FillEllipse(bb, badge);
+            Theme.DrawText(g, notes.ToString(), Theme.F(12, FontStyle.Bold), Color.White, badge, StringAlignment.Center, StringAlignment.Center, false, false);
+        }
+        var sr = SettingsNavRect;
+        bool sActive = _page == Page.Settings;
+        if (sActive) { Theme.FillRound(g, Theme.Hex("#3B5657"), sr, 13); Theme.StrokeRound(g, A(Color.White, 26), RectangleF.Inflate(sr, -0.5f, -0.5f), 13, 1f); }
+        else if (_hoverSettingsNav) Theme.FillRound(g, Theme.Hex("#29494A"), sr, 13);
+        DrawNavIcon(g, 5, Theme.R(sr.X + 17, sr.Y + 12, 20, 20), sActive ? Mint : Theme.Hex("#B2CBC6"));
+        Theme.DrawText(g, "设置", sActive ? FNavBold : FNav, sActive ? Ink : Theme.Hex("#B2CBC6"), Theme.R(sr.X + 48, sr.Y - 0.5f, 140, sr.Height), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "v0.4.2", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
+    }
+
+    private static void DrawNavIcon(Graphics g, int kind, RectangleF r, Color c)
+    {
+        using var pen = new Pen(c, 1.65f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        using var brush = new SolidBrush(c);
+        if (kind == 0)
+        {
+            float s = 7.2f, gap = 3.5f;
+            Theme.FillRound(g, c, Theme.R(r.X + .5f, r.Y + .5f, s, s), 2); Theme.FillRound(g, c, Theme.R(r.X + .5f + s + gap, r.Y + .5f, s, s), 2);
+            Theme.FillRound(g, c, Theme.R(r.X + .5f, r.Y + .5f + s + gap, s, s), 2); Theme.StrokeRound(g, c, Theme.R(r.X + .5f + s + gap, r.Y + .5f + s + gap, s, s), 2, 1.4f);
+        }
+        else if (kind == 1)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                float y = r.Y + 3.5f + i * 6.2f;
+                g.DrawLines(pen, new[] { new PointF(r.X + 1, y), new PointF(r.X + 3.2f, y + 2.1f), new PointF(r.X + 7, y - 1.8f) });
+                g.DrawLine(pen, r.X + 10, y, r.X + 19, y);
+            }
+        }
+        else if (kind == 2)
+        {
+            g.DrawArc(pen, r.X + 1, r.Y + 1, 18, 18, -55, 310);
+            g.DrawLine(pen, r.X + 10, r.Y + 5.2f, r.X + 10, r.Y + 10.5f); g.DrawLine(pen, r.X + 10, r.Y + 10.5f, r.X + 14, r.Y + 12.5f);
+        }
+        else if (kind == 3)
+        {
+            var pts = new[] { new PointF(r.X + 10, r.Y + 1), new PointF(r.X + 17.3f, r.Y + 4), new PointF(r.X + 16.2f, r.Y + 13), new PointF(r.X + 10, r.Y + 19), new PointF(r.X + 3.8f, r.Y + 13), new PointF(r.X + 2.7f, r.Y + 4f), new PointF(r.X + 10, r.Y + 1) };
+            g.DrawLines(pen, pts); g.DrawLines(pen, new[] { new PointF(r.X + 6.2f, r.Y + 10f), new PointF(r.X + 9f, r.Y + 12.8f), new PointF(r.X + 13.8f, r.Y + 7.4f) });
+        }
+        else if (kind == 4)
+        {
+            g.DrawArc(pen, r.X + 3.5f, r.Y + 2f, 13, 13, 180, 180);
+            g.DrawLine(pen, r.X + 3.5f, r.Y + 8.5f, r.X + 3.5f, r.Y + 13.5f); g.DrawLine(pen, r.X + 16.5f, r.Y + 8.5f, r.X + 16.5f, r.Y + 13.5f);
+            g.DrawLine(pen, r.X + 1.5f, r.Y + 14.5f, r.X + 18.5f, r.Y + 14.5f); g.DrawLine(pen, r.X + 8f, r.Y + 17.5f, r.X + 12f, r.Y + 17.5f);
+            g.DrawLine(pen, r.X + 10, r.Y + 1.5f, r.X + 10, r.Y + 2f);
+        }
+        else
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                double a = i * Math.PI / 4; float cx = r.X + 10, cy = r.Y + 10;
+                g.DrawLine(pen, cx + (float)Math.Cos(a) * 6.2f, cy + (float)Math.Sin(a) * 6.2f, cx + (float)Math.Cos(a) * 8.8f, cy + (float)Math.Sin(a) * 8.8f);
+            }
+            g.DrawEllipse(pen, r.X + 4.3f, r.Y + 4.3f, 11.4f, 11.4f);
+            g.FillEllipse(brush, r.X + 8.2f, r.Y + 8.2f, 3.6f, 3.6f);
+        }
+    }
+
+    private void PaintWindowButtons(Graphics g)
+    {
+        if (_hoverMin) Theme.FillRound(g, A(Color.White, 22), Theme.R(MinRect.X + 3, MinRect.Y + 2, MinRect.Width - 6, MinRect.Height - 4), 10);
+        if (_hoverMax) Theme.FillRound(g, A(Color.White, 22), Theme.R(MaxRect.X + 3, MaxRect.Y + 2, MaxRect.Width - 6, MaxRect.Height - 4), 10);
+        if (_hoverClose) Theme.FillRound(g, Theme.Hex("#D95562"), Theme.R(CloseRect.X + 3, CloseRect.Y + 2, CloseRect.Width - 6, CloseRect.Height - 4), 10);
+        Color ic = _hoverClose ? Color.White : Theme.Hex("#C6DAD5");
+        using var pen = new Pen(ic, 1.65f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        float mc = MinRect.X + MinRect.Width / 2f, my = MinRect.Y + MinRect.Height / 2f;
+        g.DrawLine(pen, mc - 6, my, mc + 6, my);
+        float xc = MaxRect.X + MaxRect.Width / 2f, xy = MaxRect.Y + MaxRect.Height / 2f;
+        if (WindowState == FormWindowState.Maximized)
+        {
+            g.DrawRectangle(pen, xc - 5.5f, xy - 3.5f, 9f, 8.5f);
+            g.DrawLines(pen, new[] { new PointF(xc - 3f, xy - 5.5f), new PointF(xc + 5.5f, xy - 5.5f), new PointF(xc + 5.5f, xy + 2.5f) });
+        }
+        else g.DrawRectangle(pen, xc - 5f, xy - 5f, 10f, 10f);
+        float cc = CloseRect.X + CloseRect.Width / 2f, cy = CloseRect.Y + CloseRect.Height / 2f;
+        g.DrawLine(pen, cc - 5.5f, cy - 5.5f, cc + 5.5f, cy + 5.5f); g.DrawLine(pen, cc + 5.5f, cy - 5.5f, cc - 5.5f, cy + 5.5f);
+    }
+
+    // ------------------------------------------------------------------ dashboard
+    private void PaintDashboard(Graphics g)
+    {
+        // Subtle live indicator in the header, clear of the window buttons.
+        using (var live = new SolidBrush(_gpu.Available ? Mint : Subtle)) g.FillEllipse(live, VW - 382, 45, 6, 6);
+        Theme.DrawText(g, "实时监测 · 每秒刷新", FSmall, Muted, Theme.R(VW - 368, 32, 188, 32), StringAlignment.Far, StringAlignment.Center, false, false);
+        PaintSessionCard(g);
+        PaintStrategyCard(g);
+        PaintMetricCards(g);
+        PaintSummaryCard(g);
+        PaintHardwareCard(g);
+    }
+
+    private (string title, string desc, string action, PrimaryVisualMode mode, Color accent) SessionStateInfo()
+    {
+        if (_busy)
+        {
+            bool restoring = _busyLabel.Contains("解除");
+            return (restoring ? "正在解除…" : "正在清场…", restoring ? "还原系统设置，并重新打开被关闭的普通程序。" : "关闭已选程序，把内存和显存留给游戏。", _busyLabel, PrimaryVisualMode.Busy, Theme.Hex("#80B8FF"));
+        }
+        if (_engine.State == SessionState.Active && _engine.Journal != null)
+        {
+            int closed = _engine.Journal.Programs.Count(p => p.KilledCount > 0);
+            var el = DateTime.UtcNow - _engine.Journal.StartedUtc;
+            string time = el.TotalHours >= 1 ? $"{(int)el.TotalHours:00}:{el.Minutes:00}:{el.Seconds:00}" : $"{el.Minutes:00}:{el.Seconds:00}";
+            return ("游戏模式已开启", $"已关闭 {closed} 个程序 · 已运行 {time} · 再次关闭 {_engine.Journal.BlockedRespawns} 次", "解除限制", PrimaryVisualMode.Active, Orange);
+        }
+        if (_engine.PendingRecovery != null) return ("等待恢复会话", "上次游戏模式尚未解除，系统可能仍处于当时的设置。", "恢复上次会话", PrimaryVisualMode.Active, Orange);
+        if (_justRestored && _lastRestore != null)
+        {
+            string d = _lastRestore.Error != null ? "系统设置已还原，但重开程序时出现异常。"
+                : !_lastRestore.SettingsRestored ? "程序恢复已完成，但部分系统设置未能还原。"
+                : _lastRestore.FailedToReopen.Count > 0 ? $"系统设置已还原，重新打开了 {_lastRestore.Reopened.Count} 个；{_lastRestore.FailedToReopen.Count} 个需手动打开。"
+                : _lastRestore.Reopened.Count > 0 ? $"系统设置已还原，已重新打开 {_lastRestore.Reopened.Count} 个程序。" : "系统设置已还原，所有限制均已解除。";
+            return ("已恢复正常", d, "再次清场", PrimaryVisualMode.Ready, Mint);
+        }
+        string desc = !string.IsNullOrEmpty(_notice) ? _notice : "一键清场，把非游戏后台请出去，把内存和显存留给游戏。";
+        return ("就绪", desc, "一键清场", PrimaryVisualMode.Ready, Mint);
+    }
+
+    private void PaintSessionCard(Graphics g)
+    {
+        var card = Theme.R(MainX, TopY, TopLeftW, TopH);
+        Theme.FillRound(g, Card, card, 20); Theme.StrokeRound(g, CardLine, RectangleF.Inflate(card, -0.5f, -0.5f), 20, 1f);
+        var info = SessionStateInfo();
+        Theme.DrawText(g, "游戏会话", FCardLabel, Muted, Theme.R(card.X + 24, card.Y + 17, 200, 22), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, info.title, FBig, info.title == "就绪" || info.title == "已恢复正常" ? Ink : info.accent, Theme.R(card.X + 24, card.Y + 38, card.Width - 44, 46), StringAlignment.Near, StringAlignment.Center, false, true);
+        Color descColor = _noticeIsError && info.title == "就绪" ? Red : Muted;
+        Theme.DrawText(g, info.desc, FSub, descColor, Theme.R(card.X + 24, card.Y + 86, card.Width - 44, 38), StringAlignment.Near, StringAlignment.Near, wrap: true, ellipsis: true);
+        PaintActionButton(g, info);
+        int selected = _scan.Programs.Count(p => p.Selected);
+        Theme.DrawText(g, "本次方案", FTinyRegular, Subtle, Theme.R(card.X + 236, card.Y + 137, card.Width - 248, 17), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, $"{selected} 个程序待清场", FSmall, Theme.Hex("#D1E2DD"), Theme.R(card.X + 236, card.Y + 154, card.Width - 246, 20), StringAlignment.Near, StringAlignment.Center, false, true);
+    }
+
+    private void PaintActionButton(Graphics g, (string title, string desc, string action, PrimaryVisualMode mode, Color accent) info)
+    {
+        var r = ActionRect;
+        if (info.mode == PrimaryVisualMode.Active)
+        {
+            if (_hoverAction) r = RectangleF.Inflate(r, 1.5f, 1.5f);
+            using var grad = new LinearGradientBrush(r, _hoverAction ? Theme.Hex("#FFD08A") : Orange, _hoverAction ? Theme.Hex("#FFAC7C") : Theme.Hex("#FF9467"), 20f);
+            using var path = Theme.Round(r, r.Height / 2); g.FillPath(grad, path);
+        }
+        else if (info.mode == PrimaryVisualMode.Busy)
+        {
+            Theme.FillRound(g, Theme.Hex("#2B4545"), r, r.Height / 2);
+        }
+        else
+        {
+            if (_hoverAction) { using var glow = new SolidBrush(A(Mint, 22)); g.FillEllipse(glow, r.X - 8, r.Y - 2, r.Width + 16, r.Height + 4); r = RectangleF.Inflate(r, 1.5f, 1.5f); }
+            using var grad = new LinearGradientBrush(r, _hoverAction ? Theme.Hex("#78F7D0") : Mint, _hoverAction ? Theme.Hex("#34E0D0") : MintDeep, 20f);
+            using var path = Theme.Round(r, r.Height / 2); g.FillPath(grad, path);
+        }
+        Color fg = info.mode == PrimaryVisualMode.Active ? Theme.Hex("#2B1A08") : info.mode == PrimaryVisualMode.Busy ? Theme.Hex("#C0D5D1") : Theme.Hex("#05211B");
+        Theme.DrawText(g, info.action, FButton, fg, Theme.R(r.X, r.Y - 0.5f, r.Width, r.Height), StringAlignment.Center, StringAlignment.Center, false, false);
+        // Small play / release glyph inside the pill.
+        using var pen = new Pen(fg, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        float ix = r.X + 22, iy = r.Y + r.Height / 2f;
+        if (info.mode == PrimaryVisualMode.Active) { g.DrawLine(pen, ix - 3, iy - 5, ix - 3, iy + 5); g.DrawLine(pen, ix + 3, iy - 5, ix + 3, iy + 5); }
+        else if (info.mode != PrimaryVisualMode.Busy)
+        {
+            using var ib = new SolidBrush(fg); g.FillPolygon(ib, new[] { new PointF(ix - 3.5f, iy - 6), new PointF(ix + 5.5f, iy), new PointF(ix - 3.5f, iy + 6) });
+        }
+    }
+
+    private void PaintStrategyCard(Graphics g)
+    {
+        var card = Theme.R(TopRightX, TopY, TopRightW, TopH);
+        Theme.FillRound(g, Card, card, 20); Theme.StrokeRound(g, CardLine, RectangleF.Inflate(card, -0.5f, -0.5f), 20, 1f);
+        Theme.DrawText(g, "守卫策略", FCardLabel, Muted, Theme.R(card.X + 24, card.Y + 17, 240, 22), StringAlignment.Near, StringAlignment.Center, false, false);
+        bool on = _settings.GuardRespawns;
+        Theme.DrawText(g, on ? "标准守卫" : "只关一次", FTitle, on ? Ink : Theme.Hex("#D6E7E1"), Theme.R(card.X + 24, card.Y + 38, card.Width - 140, 38), StringAlignment.Near, StringAlignment.Center, false, true);
+        Theme.DrawText(g, on ? "普通程序异常重启时最多再关 2 次，随后自动放行。" : "只在开启时关闭一次，不持续屏蔽自动重启。", FSmall, Muted, Theme.R(card.X + 24, card.Y + 78, Math.Max(150, card.Width - 48 - 124), 36), StringAlignment.Near, StringAlignment.Near, wrap: true);
+        // Toggle on the right.
+        bool activeColor = on && CanEdit; Color track = on ? (CanEdit ? Mint : A(Mint, 140)) : Theme.Hex("#365252"); if (_hoverGuard && on) track = Theme.Hex("#7FF3D2");
+        var sw = Theme.R(card.Right - 86, card.Y + 44, 52, 28);
+        Theme.FillRound(g, track, sw, 14);
+        float kx = on ? sw.X + 27 : sw.X + 3;
+        using (var kb = new SolidBrush(on ? Theme.Hex("#06251E") : Theme.Hex("#C6D9D4"))) g.FillEllipse(kb, kx, sw.Y + 3, 22, 22);
+        Theme.DrawText(g, "持续屏蔽", FTinyRegular, on ? Mint : Muted, Theme.R(card.Right - 120, card.Y + 78, 100, 20), StringAlignment.Far, StringAlignment.Center, false, false);
+        // Three mode chips.
+        string[] chips = ["自动清场", "持续屏蔽", "异常熔断"];
+        Color[] tones = [Mint, on ? Mint : Subtle, on ? Blue : Subtle];
+        float chipGap = 8f;
+        float chipW = Math.Clamp((card.Width - 48 - chipGap * 2) / 3f, 90f, 116f);
+        float cx = card.X + 24;
+        for (int i = 0; i < chips.Length; i++)
+        {
+            var chip = Theme.R(cx, card.Y + 130, chipW, 36); bool selectedChip = i == 1 && on;
+            Theme.FillRound(g, selectedChip ? Theme.Hex("#263F3F") : Theme.Hex("#1A2E2F"), chip, 12);
+            if (selectedChip) Theme.StrokeRound(g, A(Mint, 92), RectangleF.Inflate(chip, -0.5f, -0.5f), 12, 1f);
+            DrawModeGlyph(g, i, Theme.R(chip.X + 12, chip.Y + 9, 18, 18), tones[i]);
+            Theme.DrawText(g, chips[i], FSmall, selectedChip ? Ink : Theme.Hex("#BAD0CA"), Theme.R(chip.X + 36, chip.Y - 0.5f, chip.Width - 40, chip.Height), StringAlignment.Near, StringAlignment.Center, false, false);
+            cx += chipW + chipGap;
+        }
+    }
+
+    private static void DrawModeGlyph(Graphics g, int kind, RectangleF r, Color c)
+    {
+        using var pen = new Pen(c, 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        using var b = new SolidBrush(c);
+        if (kind == 0)
+        {
+            g.DrawLine(pen, r.X + 12, r.Y + 2, r.X + 5, r.Y + 11); g.DrawLine(pen, r.X + 5, r.Y + 11, r.X + 10, r.Y + 11); g.DrawLine(pen, r.X + 10, r.Y + 11, r.X + 7, r.Y + 17);
+        }
+        else if (kind == 1)
+        {
+            var pts = new[] { new PointF(r.X + 9, r.Y + 1), new PointF(r.X + 16, r.Y + 4), new PointF(r.X + 15, r.Y + 12), new PointF(r.X + 9, r.Y + 17), new PointF(r.X + 3, r.Y + 12), new PointF(r.X + 2, r.Y + 4), new PointF(r.X + 9, r.Y + 1) };
+            g.DrawLines(pen, pts); g.DrawLines(pen, new[] { new PointF(r.X + 5.5f, r.Y + 9), new PointF(r.X + 8.2f, r.Y + 11.7f), new PointF(r.X + 12.5f, r.Y + 6.8f) });
+        }
+        else
+        {
+            g.FillEllipse(b, r.X + 4, r.Y + 5, 10, 10);
+            g.DrawArc(pen, r.X + 1, r.Y + 2, 16, 16, 205, 100);
+        }
+    }
+
+    private void PaintMetricCards(Graphics g)
+    {
+        float gap = 16f, w = (MainW - gap * 3) / 4f;
+        double totalGb = _memory.TotalBytes / 1073741824.0, availGb = _memory.AvailableBytes / 1073741824.0;
+        double usedGb = Math.Max(0, totalGb - availGb);
+        float memPct = totalGb > 0 ? (float)(usedGb / totalGb) : 0;
+        string memSub = _memory.TotalBytes > 0 ? (w < 190 ? $"可用 {availGb:0.0} GB" : $"已用 {usedGb:0.0} GB · 可用 {availGb:0.0} GB") : "正在读取…";
+        Color memColor = memPct > 0.9 ? Red : Purple;
+        PaintMetric(g, MainX, MidY, w, MidH, "物理内存", $"{memPct * 100:0}%", memSub, memPct, memColor);
+        string gpuValue = _gpu.Available ? $"{_gpu.Utilization:0}%" : "—";
+        string gpuSub = _gpu.Available ? "RTX 独立显卡实时占用" : "未检测到 NVIDIA 显卡";
+        PaintMetric(g, MainX + (w + gap), MidY, w, MidH, "显卡占用率", gpuValue, gpuSub, _gpu.Available ? (float)Math.Clamp(_gpu.Utilization / 100.0, 0, 1) : 0, Theme.Hex("#4FC3F7"));
+        string vramValue = _gpu.Available ? $"{_gpu.UsedMb / 1024.0:0.0} GB" : "—";
+        string vramSub = _gpu.Available ? $"共 {_gpu.TotalMb / 1024.0:0.0} GB · 空闲 {_gpu.FreeMb / 1024.0:0.0} GB" : "显存数据不可用";
+        float vramFrac = _gpu.Available && _gpu.TotalMb > 0 ? (float)(_gpu.UsedMb / _gpu.TotalMb) : 0;
+        PaintMetric(g, MainX + (w + gap) * 2, MidY, w, MidH, "专用显存", vramValue, vramSub, vramFrac, vramFrac > 0.86 ? Orange : Mint);
+        string tempValue = _gpu.Available ? $"{_gpu.TemperatureC:0}°C" : "—";
+        string tempSub = _gpu.Available ? (_gpu.PowerW > 0 ? $"显卡功耗 {_gpu.PowerW:0.0} W" : "GPU 核心温度") : "温度数据不可用";
+        Color tempColor = _gpu.TemperatureC >= 84 ? Red : _gpu.TemperatureC >= 74 ? Orange : Theme.Hex("#FFCE73");
+        PaintMetric(g, MainX + (w + gap) * 3, MidY, w, MidH, "显卡温度", tempValue, tempSub, _gpu.Available ? (float)Math.Clamp(_gpu.TemperatureC / 100.0, 0, 1) : 0, tempColor);
+    }
+
+    private static void PaintMetric(Graphics g, float x, float y, float w, float h, string label, string value, string sub, float fraction, Color color)
+    {
+        var card = Theme.R(x, y, w, h);
+        Theme.FillRound(g, Card, card, 18); Theme.StrokeRound(g, CardLine, RectangleF.Inflate(card, -0.5f, -0.5f), 18, 1f);
+        Theme.DrawText(g, label, FCardLabel, Muted, Theme.R(x + 20, y + 15, w - 40, 22), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, value, FCardValue, Ink, Theme.R(x + 20, y + 40, w - 40, 42), StringAlignment.Near, StringAlignment.Center, false, true);
+        Theme.DrawText(g, sub, FCardSub, Subtle, Theme.R(x + 20, y + 83, w - 40, 20), StringAlignment.Near, StringAlignment.Center, false, true);
+        var line = Theme.R(x + 20, y + h - 21, w - 40, 3.5f);
+        Theme.FillRound(g, Theme.Hex("#294242"), line, 2);
+        float fw = line.Width * Math.Clamp(fraction, 0, 1);
+        if (fw > 0.1f)
+        {
+            using var grad = new LinearGradientBrush(Theme.R(line.X, line.Y, Math.Max(8, fw), line.Height), A(color, 205), color, 0f);
+            using var path = Theme.Round(Theme.R(line.X, line.Y, Math.Max(8, fw), line.Height), 2); g.FillPath(grad, path);
+        }
+    }
+
+    private void PaintSummaryCard(Graphics g)
+    {
+        var card = Theme.R(MainX, BottomY, SummaryW, BottomH);
+        Theme.FillRound(g, Card, card, 20); Theme.StrokeRound(g, CardLine, RectangleF.Inflate(card, -0.5f, -0.5f), 20, 1f);
+        Theme.DrawText(g, "清场摘要", FCardLabel, Muted, Theme.R(card.X + 24, card.Y + 17, 200, 22), StringAlignment.Near, StringAlignment.Center, false, false);
+        int selected = _scan.Programs.Count(p => p.Selected);
+        string headline; string sub;
+        if (_engine.State == SessionState.Active && _engine.Journal != null)
+        {
+            headline = $"本次已关闭 {_engine.Journal.Programs.Count(p => p.KilledCount > 0)} 个程序";
+            int sup = _engine.Journal.Programs.Count(p => p.GuardSuppressed);
+            sub = sup > 0 ? $"守卫再次关闭 {_engine.Journal.BlockedRespawns} 次 · {sup} 个自动重启已放行" : $"守卫再次关闭 {_engine.Journal.BlockedRespawns} 次 · 熔断保护就绪";
+        }
+        else
+        {
+            headline = selected > 0 ? $"{selected} 个程序待清场" : "当前没有待清场对象";
+            sub = selected > 0 ? $"私有提交 {Format.Bytes(_scan.SelectedPrivateMemory)} · 工作集 {Format.Bytes(_scan.SelectedMemory)}" : "到“清场清单”中勾选需要关闭的后台";
+        }
+        Theme.DrawText(g, headline, Theme.F(23, FontStyle.Bold), Ink, Theme.R(card.X + 24, card.Y + 40, card.Width - 164, 34), StringAlignment.Near, StringAlignment.Center, false, true);
+        Theme.DrawText(g, sub, FCardSub, Muted, Theme.R(card.X + 24, card.Y + 74, card.Width - 48, 20), StringAlignment.Near, StringAlignment.Center, false, true);
+        if (_hoverViewAll) Theme.FillRound(g, Theme.Hex("#294646"), ViewAllRect, 10);
+        Theme.DrawText(g, "查看全部  ›", FCardSub, _hoverViewAll ? Mint : Theme.Hex("#A9D5CA"), ViewAllRect, StringAlignment.Center, StringAlignment.Center, false, false);
+        bool compact = card.Height < 270f;
+        float rowStep = compact ? 33f : 39f;
+        float ry = card.Y + (compact ? 103f : 112f);
+        int capacity = Math.Max(1, (int)((card.Bottom - ry - 4f) / rowStep));
+        var top = _scan.Programs.Where(p => p.Selected).OrderByDescending(p => p.PrivateBytes).Take(Math.Min(capacity, 12)).ToList();
+        if (top.Count == 0) { Theme.DrawText(g, "列表为空，暂无可展示的项目。", FSmall, Subtle, Theme.R(card.X + 24, ry + 10, card.Width - 48, 28), StringAlignment.Near, StringAlignment.Center, false, false); return; }
+        foreach (var p in top)
+        {
+            Color ac; try { ac = Theme.Hex(string.IsNullOrWhiteSpace(p.Accent) ? "#52E4B8" : p.Accent); } catch { ac = Mint; }
+            Theme.FillRound(g, A(ac, 30), Theme.R(card.X + 24, ry + 3, 30, 30), 9);
+            Theme.DrawText(g, p.Glyph, FRowBold, ac, Theme.R(card.X + 24, ry + 2.5f, 30, 30), StringAlignment.Center, StringAlignment.Center, false, false);
+            Theme.DrawText(g, Format.Bytes(p.PrivateBytes), FSmall, Theme.Hex("#BBD3CD"), Theme.R(card.Right - 116, ry + 4, 92, 28), StringAlignment.Far, StringAlignment.Center, false, false);
+            Theme.DrawText(g, p.DisplayName, FListName, Ink, Theme.R(card.X + 66, ry + 4, card.Width - 190, 28), StringAlignment.Near, StringAlignment.Center, false, true);
+            ry += rowStep;
+        }
+    }
+
+    private void PaintHardwareCard(Graphics g)
+    {
+        var card = Theme.R(HardwareX, BottomY, HardwareW, BottomH);
+        Theme.FillRound(g, Card, card, 20); Theme.StrokeRound(g, CardLine, RectangleF.Inflate(card, -0.5f, -0.5f), 20, 1f);
+        Theme.DrawText(g, "系统与硬件", FCardLabel, Muted, Theme.R(card.X + 24, card.Y + 17, 220, 22), StringAlignment.Near, StringAlignment.Center, false, false);
+        using (var dot = new SolidBrush(Mint)) g.FillEllipse(dot, card.Right - 103, card.Y + 24.5f, 6, 6);
+        Theme.DrawText(g, "运行正常", FCardSub, Mint, Theme.R(card.Right - 116, card.Y + 16, 86, 22), StringAlignment.Far, StringAlignment.Center, false, false);
+        string gpuName = _gpu.Available ? (card.Width < 400 ? _gpu.Name.Replace("NVIDIA GeForce ", "").Replace("NVIDIA ", "") : _gpu.Name) : "未检测到 NVIDIA 显卡";
+        (string, string)[] rows =
+        [
+            ("显卡", gpuName),
+            ("专用显存", _gpu.Available ? $"{_gpu.TotalMb / 1024.0:0.0} GB" : "—"),
+            ("物理内存", _memory.TotalBytes > 0 ? $"{_memory.TotalBytes / 1073741824.0:0.0} GB" : "—"),
+            ("电源方案", string.IsNullOrWhiteSpace(_powerName) ? "未知" : _powerName),
+            ("守卫策略", _settings.GuardRespawns ? "标准守卫 · 异常熔断" : "只关闭一次")
+        ];
+        bool compact = card.Height < 270f;
+        float rowStep = compact ? 33f : 39f;
+        float ry = card.Y + (compact ? 48f : 55f);
+        for (int i = 0; i < rows.Length; i++)
+        {
+            if (i > 0) using (var sep = new Pen(A(Color.White, 13), 1f)) g.DrawLine(sep, card.X + 24, ry - 2, card.Right - 24, ry - 2);
+            Theme.DrawText(g, rows[i].Item1, FSmall, Muted, Theme.R(card.X + 24, ry + 4, 92, 31), StringAlignment.Near, StringAlignment.Center, false, false);
+            Theme.DrawText(g, rows[i].Item2, FSmall, Theme.Hex("#DCEBE6"), Theme.R(card.X + 120, ry + 4, card.Width - 146, 31), StringAlignment.Far, StringAlignment.Center, false, true);
+            ry += rowStep;
+        }
+        if (!compact)
+        {
+            using var dot2 = new SolidBrush(A(Mint, 210)); g.FillEllipse(dot2, card.X + 25, card.Bottom - 30, 5, 5);
+            Theme.DrawText(g, $"数据每秒更新 · {DateTime.Now:HH:mm:ss}", FTinyRegular, Subtle, Theme.R(card.X + 37, card.Bottom - 39, 300, 20), StringAlignment.Near, StringAlignment.Center, false, false);
+        }
+    }
+
+    // ------------------------------------------------------------------ program list page
+    private (string text, Color color) ProgramStatus(ProgramInfo p)
+    {
+        if (_engine.State == SessionState.Active && _engine.Journal != null)
+        {
+            var e = _engine.Journal.Programs.FirstOrDefault(x => string.Equals(x.Id, p.Id, StringComparison.OrdinalIgnoreCase));
+            if (e == null) return (p.Selected ? "等待清场" : "保留", p.Selected ? Orange : Subtle);
+            if (e.KilledCount <= 0) return ("当前未运行", Subtle);
+            if (e.GuardSuppressed) return ("自动重启 · 已放行", Orange);
+            return (e.Guard && _settings.GuardRespawns ? "屏蔽中" : "已关闭", Orange);
+        }
+        if (_engine.State == SessionState.Restoring || _busy) return (p.Selected ? "处理中" : "保留", p.Selected ? Orange : Subtle);
+        if (_engine.PendingRecovery != null) return (p.Selected ? "待恢复" : "保留", p.Selected ? Orange : Subtle);
+        if (_justRestored && _restoredIds.Contains(p.Id)) return ("已解除", Mint);
+        return (p.Selected ? "将清场" : "保留", p.Selected ? Mint : Subtle);
+    }
+
+    private void PaintPrograms(Graphics g)
+    {
+        var card = Theme.R(MainX, TopY, MainW, PageBottom - TopY);
+        Theme.FillRound(g, Card, card, 20); Theme.StrokeRound(g, CardLine, RectangleF.Inflate(card, -0.5f, -0.5f), 20, 1f);
+        int selected = _scan.Programs.Count(p => p.Selected);
+        Theme.DrawText(g, $"已选 {selected} 个程序", Theme.F(21, FontStyle.Bold), Ink, Theme.R(card.X + 24, card.Y + 12, 260, 32), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, $"私有提交 {Format.Bytes(_scan.SelectedPrivateMemory)} · 工作集 {Format.Bytes(_scan.SelectedMemory)} · 点击行可切换，设置自动保存", FCardSub, Muted, Theme.R(card.X + 24, card.Y + 43, card.Width - 174, 20), StringAlignment.Near, StringAlignment.Center, false, true);
+        PaintSmallButton(g, RefreshRect, _busy ? "刷新中" : "刷新扫描", _hoverRefresh, enabled: !_busy);
+        float hx = card.X + 24, hy = card.Y + 66;
+        float headerRw = MainW - 36, headerRx = card.X + 18;
+        float hMemRight = headerRx + headerRw * 0.58f;
+        Theme.DrawText(g, "程序", FCardSub, Subtle, Theme.R(hx + 88, hy, 260, 18), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "私有提交", FCardSub, Subtle, Theme.R(hMemRight - 104, hy, 104, 18), StringAlignment.Far, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "类型", FCardSub, Subtle, Theme.R(headerRx + headerRw * 0.618f, hy, 120, 18), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "本次动作", FCardSub, Subtle, Theme.R(card.Right - 198, hy, 162, 18), StringAlignment.Far, StringAlignment.Center, false, false);
+        float rowsTop = ProgramRowsTop; int visible = VisibleProgramRows();
+        for (int k = 0; k < visible; k++)
+        {
+            int idx = _programScroll + k; if (idx >= _scan.Programs.Count) break;
+            var p = _scan.Programs[idx];
+            float rx = MainX + 18, ry = rowsTop + k * 52, rw = MainW - 36, rh = 48;
+            float memRight = rx + rw * 0.58f, memLeft = memRight - 110, catX = rx + rw * 0.618f, statusLeft = rx + rw - 180, nameW = Math.Max(110, memLeft - (rx + 88) - 8);
+            bool hov = idx == _hoverRow && CanEdit;
+            Theme.FillRound(g, hov ? RowHover : RowBg, Theme.R(rx, ry, rw, rh), 13);
+            Color ac; try { ac = Theme.Hex(string.IsNullOrWhiteSpace(p.Accent) ? "#52E4B8" : p.Accent); } catch { ac = Mint; }
+            var cb = Theme.R(rx + 15, ry + 15, 18, 18);
+            if (p.Selected)
+            {
+                Theme.FillRound(g, CanEdit ? Mint : A(Mint, 150), cb, 5);
+                using var tick = new Pen(Theme.Hex("#06251E"), 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+                g.DrawLines(tick, new[] { new PointF(rx + 19.2f, ry + 24.1f), new PointF(rx + 22.8f, ry + 27.6f), new PointF(rx + 28.4f, ry + 20.8f) });
+            }
+            else Theme.StrokeRound(g, hov ? Theme.Hex("#7FA9A0") : Theme.Hex("#496963"), cb, 5, 1.3f);
+            Theme.FillRound(g, A(ac, 31), Theme.R(rx + 46, ry + 9, 30, 30), 10);
+            Theme.DrawText(g, p.Glyph, FRowBold, ac, Theme.R(rx + 46, ry + 8.5f, 30, 30), StringAlignment.Center, StringAlignment.Center, false, false);
+            Theme.DrawText(g, p.DisplayName, FListName, Ink, Theme.R(rx + 88, ry + 5.5f, nameW, 20), StringAlignment.Near, StringAlignment.Center, false, true);
+            Theme.DrawText(g, p.Detail, FListSmall, Subtle, Theme.R(rx + 88, ry + 24, nameW, 17), StringAlignment.Near, StringAlignment.Center, false, true);
+            long shown = p.PrivateBytes > 0 ? p.PrivateBytes : p.WorkingSetBytes;
+            Theme.DrawText(g, Format.Bytes(shown), FRegular, Theme.Hex("#D4E6E0"), Theme.R(memLeft, ry, 110, rh), StringAlignment.Far, StringAlignment.Center, false, false);
+            var catSize = g.MeasureString(p.Category, FListSmall, 200, StringFormat.GenericTypographic);
+            float catMax = Math.Max(70, statusLeft - catX - 12);
+            float pillW = Math.Min(catMax, Math.Max(52, catSize.Width + 18));
+            Theme.FillRound(g, Theme.Hex("#223C3D"), Theme.R(catX, ry + 13.5f, pillW, 21), 8);
+            Theme.DrawText(g, p.Category, FListSmall, Theme.Hex("#A9CEC6"), Theme.R(catX, ry + 13.0f, pillW, 21), StringAlignment.Center, StringAlignment.Center, false, true);
+            var st = ProgramStatus(p);
+            Theme.DrawText(g, st.text, FRowBold, st.color, Theme.R(statusLeft, ry, 162, rh), StringAlignment.Far, StringAlignment.Center, false, true);
+        }
+        int max = Math.Max(0, _scan.Programs.Count - visible);
+        if (max > 0)
+        {
+            var track = Theme.R(card.Right - 14, rowsTop + 4, 4, visible * 52 - 16);
+            Theme.FillRound(g, Theme.Hex("#203A3B"), track, 2);
+            float thumbH = Math.Max(34, track.Height * visible / (float)_scan.Programs.Count);
+            float pos = (track.Height - thumbH) * (_programScroll / (float)max);
+            Theme.FillRound(g, Theme.Hex("#628F88"), Theme.R(track.X, track.Y + pos, 4, thumbH), 2);
+        }
+    }
+
+    private static void PaintSmallButton(Graphics g, RectangleF r, string caption, bool hover, bool enabled = true)
+    {
+        Color bg = !enabled ? Theme.Hex("#1B3031") : hover ? Theme.Hex("#2E5150") : Theme.Hex("#223E3F");
+        Color border = !enabled ? Theme.Hex("#294344") : hover ? A(Mint, 125) : Theme.Hex("#3A6060");
+        Theme.FillRound(g, bg, r, 10); Theme.StrokeRound(g, border, RectangleF.Inflate(r, -0.5f, -0.5f), 10, 1f);
+        Theme.DrawText(g, caption, FRowBold, !enabled ? Subtle : hover ? Mint : Theme.Hex("#D9EBE5"), r, StringAlignment.Center, StringAlignment.Center, false, false);
+    }
+
+    // ------------------------------------------------------------------ history page
+    private List<HistoryRow> HistoryRows()
+    {
+        if (_historyRows != null) return _historyRows;
+        var rows = new List<HistoryRow>();
+        try
+        {
+            if (Directory.Exists(AppPaths.HistoryDirectory))
+            {
+                foreach (string file in Directory.GetFiles(AppPaths.HistoryDirectory, "session-*.json").OrderByDescending(File.GetLastWriteTimeUtc).Take(8))
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(File.ReadAllText(file)); var root = doc.RootElement;
+                        DateTime started = root.TryGetProperty("StartedUtc", out var st) && st.TryGetDateTime(out var dt) ? dt.ToLocalTime() : File.GetLastWriteTime(file);
+                        int programs = 0, re = 0;
+                        if (root.TryGetProperty("Programs", out var ps) && ps.ValueKind == JsonValueKind.Array)
+                            foreach (var p in ps.EnumerateArray()) if (p.TryGetProperty("KilledCount", out var kc) && kc.GetInt32() > 0) programs++;
+                        if (root.TryGetProperty("BlockedRespawns", out var br)) re = br.GetInt32();
+                        rows.Add(new HistoryRow { Started = started, Programs = programs, Recloses = re });
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch (Exception ex) { AppLog.Warn("读取历史记录失败: " + ex.Message); }
+        _historyRows = rows; return rows;
+    }
+
+    private void PaintHistory(Graphics g)
+    {
+        var card = Theme.R(MainX, TopY, MainW, PageBottom - TopY);
+        Theme.FillRound(g, Card, card, 20); Theme.StrokeRound(g, CardLine, RectangleF.Inflate(card, -0.5f, -0.5f), 20, 1f);
+        Theme.DrawText(g, "会话历史", Theme.F(21, FontStyle.Bold), Ink, Theme.R(card.X + 24, card.Y + 14, 260, 32), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "每次解除限制后归档；当前活动会话不会在这里重复列出。", FSmall, Muted, Theme.R(card.X + 24, card.Y + 48, 470, 20), StringAlignment.Near, StringAlignment.Center, false, false);
+        PaintSmallButton(g, HistoryLogsRect, "打开日志文件夹", _hoverHistoryLogs);
+        PaintSmallButton(g, HistoryDataRect, "打开数据目录", _hoverHistoryData);
+        var rows = HistoryRows();
+        float ry = card.Y + 98;
+        using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, ry, card.Right - 24, ry);
+        ry += 12;
+        if (rows.Count == 0) Theme.DrawText(g, "暂无已归档的历史会话。完成一次清场并手动解除后，这里会出现记录。", FRegular, Subtle, Theme.R(card.X + 24, ry + 34, card.Width - 48, 30), StringAlignment.Near, StringAlignment.Center, false, false);
+        foreach (var h in rows)
+        {
+            Theme.FillRound(g, RowBg, Theme.R(card.X + 18, ry, card.Width - 36, 53), 13);
+            using (var dot = new SolidBrush(h.Recloses > 0 ? Orange : Mint)) g.FillEllipse(dot, card.X + 38, ry + 22, 8, 8);
+            Theme.DrawText(g, h.Started.ToString("yyyy-MM-dd  HH:mm:ss"), FListName, Ink, Theme.R(card.X + 62, ry + 3, 250, 46), StringAlignment.Near, StringAlignment.Center, false, false);
+            Theme.DrawText(g, $"关闭 {h.Programs} 个程序", FSmall, Theme.Hex("#C5DBD5"), Theme.R(card.X + 330, ry + 3, 170, 46), StringAlignment.Near, StringAlignment.Center, false, false);
+            Theme.DrawText(g, h.Recloses > 0 ? $"守卫再次关闭 {h.Recloses} 次" : "无重复重启", FSmall, h.Recloses > 0 ? Orange : Muted, Theme.R(card.X + 500, ry + 3, 220, 46), StringAlignment.Near, StringAlignment.Center, false, false);
+            Theme.DrawText(g, "已手动解除", FRowBold, Mint, Theme.R(card.Right - 156, ry + 3, 126, 46), StringAlignment.Far, StringAlignment.Center, false, false);
+            ry += 61;
+        }
+        Theme.DrawText(g, "提示：日志里记录了真实的清理、恢复与熔断事件；本页只显示本机已解除的会话。", FCardSub, Subtle, Theme.R(card.X + 24, card.Bottom - 47, card.Width - 48, 24), StringAlignment.Near, StringAlignment.Center, false, true);
+    }
+
+    // ------------------------------------------------------------------ rules page
+    private void PaintRules(Graphics g)
+    {
+        float w = (MainW - 16) / 2f, h = 320f, gap = 16f;
+        PaintRuleCard(g, MainX, TopY, w, h, "默认自动清场", Mint, "浏览器、影音娱乐、聊天软件、网盘下载器、动态壁纸。\n\nv0.2 起会默认选中真正的大户：安卓模拟器（约 2GB 专用显存、约 7GB 提交内存）、WorkBuddy（约 2.5GB 私有提交）、DeepSeek Harness（约 1GB 物理内存；若它是启动清场的宿主则整组保护）。\n\n关闭模拟器会丢失未保存进度，关闭 AI 助手会中断当前任务；首次确认框逐项列出，可取消勾选。");
+        PaintRuleCard(g, MainX + w + gap, TopY, w, h, "只关一次 · 不追杀", Theme.Hex("#56B8FF"), "OBS、雷电模拟器、Docker Desktop、远程控制（ToDesk / 向日葵 / GameViewer）、NVIDIA 覆盖层等由 Windows 服务、守护进程或其他软件自动拉起的对象，只尝试关闭一次。\n\n它们如果自动重启，清场不会再次结束它们。NVIDIA 覆盖层建议直接在 NVIDIA App 的设置中关闭。");
+        PaintRuleCard(g, MainX, TopY + h + gap, w, VH - 32 - (TopY + h + gap), "守卫熔断 · 不转圈", Orange, "已收录的普通程序（如浏览器、聊天、WorkBuddy）如果异常自动重启，守卫最多再关闭 2 次；达到上限立即标记为“自动重启 · 已放行”。\n\n未知第三方后台只关闭一次，永不进入持续守卫。OEM、服务、外壳、触摸键盘不会成为清场对象。");
+        PaintRuleCard(g, MainX + w + gap, TopY + h + gap, w, VH - 32 - (TopY + h + gap), "永久保留 · 安全边界", Purple, "Windows 核心与桌面、Defender 与防火墙、反作弊、游戏本体与启动器、显卡/音频/网络/输入驱动受保护。\n\n机械革命 GCU/AiStoneService、OEM ControlCenter 托盘、触摸键盘、WindowsApps 应用、WPS、Visual Studio 更新服务等工作软件已修正为保留。\n\n电源方案与游戏模式在解除时恢复；强制关闭不会恢复未保存内容。");
+    }
+
+    private static void PaintRuleCard(Graphics g, float x, float y, float w, float h, string title, Color accent, string body)
+    {
+        var card = Theme.R(x, y, w, h);
+        Theme.FillRound(g, Card, card, 20); Theme.StrokeRound(g, CardLine, RectangleF.Inflate(card, -0.5f, -0.5f), 20, 1f);
+        Theme.FillRound(g, accent, Theme.R(x + 24, y + 23, 4, 22), 2);
+        Theme.DrawText(g, title, Theme.F(21, FontStyle.Bold), Ink, Theme.R(x + 40, y + 16, w - 64, 36), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, body, FSub, Theme.Hex("#C0D3CE"), Theme.R(x + 24, y + 66, w - 48, h - 88), StringAlignment.Near, StringAlignment.Near, wrap: true, ellipsis: false);
+    }
+
+    // ------------------------------------------------------------------ settings page
+    private void PaintSettings(Graphics g)
+    {
+        var card = Theme.R(MainX, TopY, MainW, PageBottom - TopY);
+        Theme.FillRound(g, Card, card, 20); Theme.StrokeRound(g, CardLine, RectangleF.Inflate(card, -0.5f, -0.5f), 20, 1f);
+        Theme.DrawText(g, "守卫设置", Theme.F(18, FontStyle.Bold), Ink, Theme.R(card.X + 36, card.Y + 25, 260, 30), StringAlignment.Near, StringAlignment.Center, false, false);
+        var gr = SettingsGuardRow();
+        bool on = _settings.GuardRespawns;
+        Theme.FillRound(g, _hoverGuard && CanEdit ? RowHover : RowBg, gr, 15);
+        Theme.DrawText(g, "持续屏蔽自动重启", Theme.F(17, FontStyle.Bold), Ink, Theme.R(gr.X + 22, gr.Y + 12, 340, 26), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, on ? "普通程序异常重启时由守卫处理；30 秒内累计 2 次即熔断放行。" : "只在开启游戏模式时关闭一次；后续重启不再处理。", FSmall, Muted, Theme.R(gr.X + 22, gr.Y + 40, 610, 21), StringAlignment.Near, StringAlignment.Center, false, true);
+        var sw = Theme.R(gr.Right - 92, gr.Y + 23, 56, 30);
+        Theme.FillRound(g, on ? (CanEdit ? Mint : A(Mint, 145)) : Theme.Hex("#365252"), sw, 15);
+        float kx = on ? sw.X + 29 : sw.X + 3;
+        using (var kb = new SolidBrush(on ? Theme.Hex("#06251E") : Theme.Hex("#C6D9D4"))) g.FillEllipse(kb, kx, sw.Y + 4, 22, 22);
+        Theme.DrawText(g, on ? "已开启" : "已关闭", FCardSub, on ? Mint : Muted, Theme.R(gr.Right - 170, gr.Y + 6, 68, 20), StringAlignment.Far, StringAlignment.Center, false, false);
+        using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 280, card.Right - 24, 280);
+        Theme.DrawText(g, "窗口与快捷键", Theme.F(18, FontStyle.Bold), Ink, Theme.R(card.X + 36, 300, 300, 30), StringAlignment.Near, StringAlignment.Center, false, false);
+        (string, string)[] rows =
+        [
+            ("再次启动", "唤起当前已运行的清场窗口（单控制器）"),
+            ("最小化按钮", "正常进入任务栏；托盘图标继续常驻可找回"),
+            ("全局热键", _hotkeyOk ? "Ctrl + Alt + G　随时清场 / 解除限制" : "未注册 · 可使用托盘图标或再次启动找回")
+        ];
+        float ry = 344;
+        foreach (var row in rows)
+        {
+            Theme.DrawText(g, row.Item1, FRegular, Muted, Theme.R(card.X + 38, ry, 140, 30), StringAlignment.Near, StringAlignment.Center, false, false);
+            Theme.DrawText(g, row.Item2, FRegular, Theme.Hex("#D7E8E2"), Theme.R(card.X + 178, ry, card.Width - 216, 30), StringAlignment.Far, StringAlignment.Center, false, true);
+            ry += 34;
+        }
+        using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 482, card.Right - 24, 482);
+        Theme.DrawText(g, "数据与诊断", Theme.F(18, FontStyle.Bold), Ink, Theme.R(card.X + 36, 498, 300, 30), StringAlignment.Near, StringAlignment.Center, false, false);
+        PaintSmallButton(g, SettingsLogsRect, "打开日志文件夹", _hoverSettingsLogs);
+        PaintSmallButton(g, SettingsDataRect, "打开数据目录", _hoverSettingsData);
+        using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 646, card.Right - 24, 646);
+        Theme.DrawText(g, "清场 GameClear  v0.4.2", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "本地运行 · 不上传数据 · 可随时手动解除限制", FSmall, Muted, Theme.R(card.X + 36, 695, 620, 22), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "程序设置保存在当前用户的本地应用数据目录", FSmall, Subtle, Theme.R(card.Right - 390, 680, 354, 24), StringAlignment.Far, StringAlignment.Center, false, true);
+    }
+
+    // ------------------------------------------------------------------ icons + tray colors
+    private static Icon BuildAppIcon()
+    {
+        using var bmp = new Bitmap(64, 64, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias; g.Clear(Color.Transparent);
+            var rect = new RectangleF(2, 2, 60, 60);
+            using var grad = new LinearGradientBrush(rect, Theme.Hex("#7BFFD6"), Theme.Hex("#16BDD6"), 45f);
+            using var path = Theme.Round(rect, 18); g.FillPath(grad, path);
+            using var bolt = new SolidBrush(Theme.Hex("#06201B"));
+            g.FillPolygon(bolt, new[] { new PointF(39f, 9f), new PointF(14f, 36f), new PointF(29f, 36f), new PointF(24f, 55f), new PointF(51f, 26f), new PointF(35f, 26f) });
+        }
+        IntPtr h = bmp.GetHicon();
+        try { using var temp = Icon.FromHandle(h); return (Icon)temp.Clone(); }
+        finally { NativeUi.DestroyIcon(h); }
+    }
+
+    private sealed class TealMenuRenderer : ToolStripProfessionalRenderer
+    {
+        internal TealMenuRenderer() : base(new TealColors()) { RoundedEdges = false; }
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            var rect = new Rectangle(4, 1, e.Item.Width - 8, e.Item.Height - 2);
+            using var b = new SolidBrush(e.Item.Selected ? Theme.Hex("#2C4C4D") : Theme.Hex("#1C3536"));
+            e.Graphics.FillRectangle(b, rect);
+        }
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+        {
+            using var pen = new Pen(Theme.Hex("#365657"), 1); e.Graphics.DrawLine(pen, 8, e.Item.Height / 2, e.Item.Width - 8, e.Item.Height / 2);
+        }
+        private sealed class TealColors : ProfessionalColorTable
+        {
+            public override Color MenuBorder => Theme.Hex("#365657");
+            public override Color MenuItemBorder => Color.Transparent;
+            public override Color ToolStripDropDownBackground => Theme.Hex("#1C3536");
+            public override Color ImageMarginGradientBegin => Theme.Hex("#1C3536");
+            public override Color ImageMarginGradientMiddle => Theme.Hex("#1C3536");
+            public override Color ImageMarginGradientEnd => Theme.Hex("#1C3536");
+        }
+    }
+}

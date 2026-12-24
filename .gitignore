@@ -1,0 +1,15 @@
+# Build outputs and IDE state
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.pdb
+
+# Local self-contained release folder (published separately as a GitHub Release asset)
+dist/
+
+# Local logs / session data
+*.log
+settings.json
+session.json

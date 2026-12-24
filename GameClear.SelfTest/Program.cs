@@ -1,0 +1,280 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using GameClear.Core;
+
+namespace GameClear.SelfTest;
+
+internal static class Program
+{
+    private static int _passed;
+    private static int _failed;
+    private const string DummyName = "GameClearDummy";
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+        if (args.Contains("--scan"))
+        {
+            var scan = ProcessScanner.Scan(SettingsStore.Load());
+            Console.WriteLine($"Selected {scan.SelectedCount} / {scan.Programs.Count} | working set {Format.Bytes(scan.SelectedMemory)} | total processes {scan.TotalProcessCount}");
+            foreach (var p in scan.Programs)
+                Console.WriteLine($"{(p.Selected ? "AUTO " : "     ")} {p.DisplayName,-40} {Format.Bytes(p.WorkingSetBytes),9} {p.ProcessCount,3} proc  {p.Category,-10} {(p.IsKnown ? "" : "[" + p.ProcessName + "]")}");
+            return 0;
+        }
+        string dataDir = Path.Combine(Path.GetTempPath(), "GameClear-SelfTest-" + Guid.NewGuid().ToString("N")[..8]);
+        Environment.SetEnvironmentVariable("GAMECLEAR_DATA_DIR", dataDir);
+        string? dummy = FindDummy();
+        CleanupDummies();
+        try
+        {
+            if (dummy == null || !File.Exists(dummy))
+            {
+                Console.WriteLine("FAIL: GameClearDummy.exe not found. Build GameClear.DummyGame first.");
+                return 2;
+            }
+            Console.WriteLine("GameClear engine integration test");
+            Console.WriteLine("Data dir: " + dataDir);
+            Console.WriteLine("Dummy:    " + dummy);
+            Console.WriteLine("Guard processes before test: " + CountDummy());
+            TestPowerSnapshotReadOnly();
+            TestStartGuardRestore(dummy);
+            TestGuardCircuitBreaker(dummy);
+            TestOneShotGuardDisabled(dummy);
+            TestCrashRecovery(dummy);
+            Console.WriteLine();
+            Console.WriteLine($"RESULT: {_passed} passed, {_failed} failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("UNEXPECTED: " + ex);
+            return 1;
+        }
+        finally
+        {
+            CleanupDummies();
+            try { if (Directory.Exists(dataDir)) Directory.Delete(dataDir, true); } catch { }
+        }
+    }
+
+    private static void TestPowerSnapshotReadOnly()
+    {
+        var snap = PowerManager.Capture();
+        Check(snap.OriginalSchemeGuid.Length == 36, "power scheme GUID can be read");
+        Check(snap.RegistryValues.Count == 2, "Game Mode registry values can be snapshotted");
+        Console.WriteLine("  Current scheme: " + snap.OriginalSchemeName + " (" + snap.OriginalSchemeGuid + ")");
+    }
+
+    private static void TestStartGuardRestore(string dummy)
+    {
+        Console.WriteLine();
+        Console.WriteLine("[1] Close -> guard respawn -> manual restore");
+        var settings = new AppSettings { GuardRespawns = true };
+        using var engine = new SessionEngine(settings, applySystemTweaks: false);
+        Check(engine.State == SessionState.Idle && engine.PendingRecovery == null, "engine starts idle");
+        var launched = StartDummy(dummy);
+        Check(WaitUntil(() => CountDummy() >= 1, 3000), "controlled dummy process is running");
+        var info = new ProgramInfo
+        {
+            Id = "selftest-dummy", DisplayName = "受控测试程序", ProcessNames = [DummyName],
+            ProcessName = DummyName, RelaunchProcess = DummyName, RelaunchPath = dummy,
+            Selected = true, Guard = true, Relaunch = true, WorkingSetBytes = 1
+        };
+        var memoryBefore = NativeMethods.ReadMemory().AvailableBytes;
+        var started = engine.Start([info]);
+        Check(started.ProgramsClosed == 1, "Start reports one program closed");
+        Check(started.ProcessesClosed >= 1, "Start reports at least one process closed");
+        Check(WaitUntil(() => CountDummy() == 0, 2500), "dummy was actually terminated");
+        Check(engine.State == SessionState.Active, "session is Active after Start");
+        Check(File.Exists(AppPaths.SessionFile), "active journal persisted to disk");
+        Check(engine.GuardRunning, "respawn guard timer is active");
+        Console.WriteLine("  Memory available before/after close (MB): "
+            + $"{memoryBefore / 1048576.0:0.0} -> {NativeMethods.ReadMemory().AvailableBytes / 1048576.0:0.0}");
+
+        // Simulate the program trying to restart itself during the game.
+        var second = StartDummy(dummy);
+        Check(WaitUntil(() => CountDummy() >= 1, 1800), "dummy relaunched externally during active session");
+        bool guarded = WaitUntil(() => CountDummy() == 0, 5000);
+        Check(guarded, "guard automatically closed the respawned dummy");
+        Check((engine.Journal?.BlockedRespawns ?? 0) >= 1, "journal records blocked respawn count");
+        Check(engine.State == SessionState.Active, "session remains Active until manual restore");
+
+        var restore = engine.Restore();
+        Check(engine.State == SessionState.Idle, "Restore returns engine to Idle");
+        Check(restore.Error == null, "Restore completes without error");
+        Check(restore.Reopened.Contains("受控测试程序"), "Restore reports dummy reopened");
+        Check(restore.FailedToReopen.Count == 0, "no relaunch failures");
+        Check(WaitUntil(() => CountDummy() >= 1, 3500), "dummy is running again after manual restore");
+        Check(!File.Exists(AppPaths.SessionFile), "active journal removed after restore");
+        Check(Directory.GetFiles(AppPaths.HistoryDirectory, "session-*.json").Length >= 1, "restored journal archived to history");
+        CleanupDummies();
+    }
+
+    private static void TestCrashRecovery(string dummy)
+    {
+        Console.WriteLine();
+        Console.WriteLine("[2] Abnormal owner exit -> recovery on next launch");
+        var settings = new AppSettings { GuardRespawns = false };
+        var engineA = new SessionEngine(settings, applySystemTweaks: false);
+        StartDummy(dummy);
+        Check(WaitUntil(() => CountDummy() >= 1, 3000), "dummy running before simulated crash");
+        var info = new ProgramInfo
+        {
+            Id = "selftest-dummy", DisplayName = "受控测试程序", ProcessNames = [DummyName],
+            ProcessName = DummyName, RelaunchProcess = DummyName, RelaunchPath = dummy,
+            Selected = true, Guard = true, Relaunch = true, WorkingSetBytes = 1
+        };
+        engineA.Start([info]);
+        Check(WaitUntil(() => CountDummy() == 0, 2500), "dummy closed before simulated crash");
+        engineA.Dispose();
+        // The test host is still alive, so mark the journal's owner as dead to
+        // emulate the application having been killed or crashed.
+        string json = File.ReadAllText(AppPaths.SessionFile);
+        json = Regex.Replace(json, "\"OwnerPid\"\\s*:\\s*\\d+", "\"OwnerPid\": 999999");
+        File.WriteAllText(AppPaths.SessionFile, json);
+        var engineB = new SessionEngine(settings, applySystemTweaks: false);
+        Check(engineB.PendingRecovery != null, "next launch detects unfinished journal");
+        Check(engineB.State == SessionState.Idle, "recovery is not silently applied");
+        var recovered = engineB.RestoreRecovered();
+        Check(recovered.Error == null && engineB.State == SessionState.Idle, "explicit recovery succeeds and returns to Idle");
+        Check(recovered.Reopened.Contains("受控测试程序"), "recovery relaunches recorded program");
+        Check(WaitUntil(() => CountDummy() >= 1, 3500), "dummy running after crash recovery");
+        Check(engineB.PendingRecovery == null && !File.Exists(AppPaths.SessionFile), "pending journal cleared after recovery");
+        engineB.Dispose();
+        CleanupDummies();
+    }
+
+    private static void TestGuardCircuitBreaker(string dummy)
+    {
+        Console.WriteLine();
+        Console.WriteLine("[3] Repeated auto-restart -> circuit breaker releases it (no infinite kill loop)");
+        var settings = new AppSettings { GuardRespawns = true };
+        using var engine = new SessionEngine(settings, applySystemTweaks: false);
+        StartDummy(dummy);
+        Check(WaitUntil(() => CountDummy() >= 1, 3000), "dummy running before breaker test");
+        var info = new ProgramInfo
+        {
+            Id = "selftest-dummy", DisplayName = "受控测试程序", ProcessNames = [DummyName],
+            ProcessName = DummyName, RelaunchProcess = DummyName, RelaunchPath = dummy,
+            Selected = true, Guard = true, Relaunch = true, WorkingSetBytes = 1
+        };
+        engine.Start([info]);
+        Check(WaitUntil(() => CountDummy() == 0, 2500), "initial close completed");
+
+        StartDummy(dummy);
+        Check(WaitUntil(() => (engine.Journal?.Programs[0].RecloseCount ?? 0) >= 1 && CountDummy() == 0, 5000), "first automatic respawn was re-closed");
+        Check(engine.Journal!.Programs[0].GuardSuppressed == false, "breaker still armed after first respawn");
+        StartDummy(dummy);
+        Check(WaitUntil(() => engine.Journal.Programs[0].GuardSuppressed && CountDummy() == 0, 5000), "second automatic respawn tripped the breaker");
+        int killsAtBreaker = engine.Journal.BlockedRespawns;
+        int blockedBefore = engine.Journal.Programs[0].RecloseCount;
+        StartDummy(dummy);
+        Check(WaitUntil(() => CountDummy() >= 1, 1500), "third launch is allowed to stay running");
+        Thread.Sleep(3200); // at least two further guard ticks
+        Check(CountDummy() >= 1, "guard no longer kills the auto-restarting program");
+        Check(engine.Journal.BlockedRespawns == killsAtBreaker, "blocked-respawn counter stops growing after breaker trips");
+        Check(engine.Journal.Programs[0].RecloseCount == blockedBefore, "re-close counter stops growing after breaker trips");
+        Console.WriteLine($"  Breaker: initial close + {blockedBefore} guard re-close(s), then released");
+        var restore = engine.Restore();
+        Check(engine.State == SessionState.Idle && restore.Error == null, "manual restore still works after breaker");
+        CleanupDummies();
+    }
+
+    private static void TestOneShotGuardDisabled(string dummy)
+    {
+        Console.WriteLine();
+        Console.WriteLine("[4] Service/overlay-style entry (Guard=false) is never re-killed");
+        var settings = new AppSettings { GuardRespawns = true };
+        using var engine = new SessionEngine(settings, applySystemTweaks: false);
+        StartDummy(dummy);
+        WaitUntil(() => CountDummy() >= 1, 3000);
+        var info = new ProgramInfo
+        {
+            Id = "selftest-dummy-oneshot", DisplayName = "受控服务型程序", ProcessNames = [DummyName],
+            ProcessName = DummyName, RelaunchProcess = DummyName, RelaunchPath = dummy,
+            Selected = true, Guard = false, Relaunch = false, WorkingSetBytes = 1
+        };
+        engine.Start([info]);
+        Check(WaitUntil(() => CountDummy() == 0, 2500), "one-shot initial close completed");
+        StartDummy(dummy);
+        Thread.Sleep(3200);
+        Check(CountDummy() >= 1, "auto-restarted one-shot program is left alone");
+        Check(engine.Journal!.BlockedRespawns == 0, "no guard re-closes were attempted for Guard=false");
+        Check(engine.Journal.Programs[0].GuardSuppressed == false, "one-shot entry is not marked as a breaker trip");
+        engine.Restore();
+        CleanupDummies();
+    }
+
+    private static Process? StartDummy(string path)
+    {
+        try
+        {
+            return Process.Start(new ProcessStartInfo(path)
+            {
+                UseShellExecute = true,
+                WorkingDirectory = Path.GetDirectoryName(path) ?? ""
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("  Could not start dummy: " + ex.Message);
+            return null;
+        }
+    }
+
+    private static int CountDummy()
+    {
+        try
+        {
+            var found = Process.GetProcessesByName(DummyName);
+            int n = found.Count(p => { try { return !p.HasExited; } catch { return false; } finally { p.Dispose(); } });
+            return n;
+        }
+        catch { return 0; }
+    }
+
+    private static void CleanupDummies()
+    {
+        foreach (var p in Process.GetProcessesByName(DummyName))
+        {
+            try { p.Kill(); } catch { } finally { p.Dispose(); }
+        }
+    }
+
+    private static bool WaitUntil(Func<bool> condition, int timeoutMs)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            if (condition()) return true;
+            Thread.Sleep(80);
+        }
+        return condition();
+    }
+
+    private static void Check(bool condition, string name)
+    {
+        if (condition) { _passed++; Console.WriteLine("  PASS  " + name); }
+        else { _failed++; Console.WriteLine("  FAIL  " + name); }
+    }
+
+    private static string? FindDummy()
+    {
+        string? dir = AppContext.BaseDirectory;
+        for (int i = 0; i < 8 && dir != null; i++)
+        {
+            foreach (string config in new[] { "Release", "Debug" })
+            {
+                string candidate = Path.Combine(dir, "GameClear.DummyGame", "bin", config, "net10.0-windows", DummyName + ".exe");
+                if (File.Exists(candidate)) return candidate;
+                candidate = Path.Combine(dir, "GameClear", "GameClear.DummyGame", "bin", config, "net10.0-windows", DummyName + ".exe");
+                if (File.Exists(candidate)) return candidate;
+            }
+            dir = Directory.GetParent(dir)?.FullName;
+        }
+        return null;
+    }
+}
