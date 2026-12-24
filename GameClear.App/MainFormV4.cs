@@ -748,7 +748,7 @@ internal sealed class MainFormV4 : Form
         else if (_hoverSettingsNav) Theme.FillRound(g, Theme.Hex("#29494A"), sr, 13);
         DrawNavIcon(g, 5, Theme.R(sr.X + 17, sr.Y + 12, 20, 20), sActive ? Mint : Theme.Hex("#B2CBC6"));
         Theme.DrawText(g, "设置", sActive ? FNavBold : FNav, sActive ? Ink : Theme.Hex("#B2CBC6"), Theme.R(sr.X + 48, sr.Y - 0.5f, 140, sr.Height), StringAlignment.Near, StringAlignment.Center, false, false);
-        Theme.DrawText(g, "v0.5.0", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "v0.5.1", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
     }
 
     private static void DrawNavIcon(Graphics g, int kind, RectangleF r, Color c)
@@ -1248,7 +1248,7 @@ internal sealed class MainFormV4 : Form
     {
         float w = (MainW - 16) / 2f, h = 320f, gap = 16f;
         PaintRuleCard(g, MainX, TopY, w, h, "手动选择 · 全部可见", Mint, "扫描会列出当前运行的全部程序（同一程序的多个进程合并显示）。未锁定的普通程序默认不勾选，点击行即可选择是否清场，勾选状态会自动保存。\n\n浏览器、聊天、影音、网盘、动态壁纸、模拟器、AI/工作助手等都由你按需选择。");
-        PaintRuleCard(g, MainX + w + gap, TopY, w, h, "锁定保护 · 驱动不碰", Theme.Hex("#56B8FF"), "Windows 核心与外壳、驱动与硬件辅助、OEM 控制中心、Defender、反作弊、游戏本体与系统服务会显示为带锁行，不能勾选或解除。\n\n清场自身、父进程与宿主始终受保护，即使跨 UAC 提权也不会改变。");
+        PaintRuleCard(g, MainX + w + gap, TopY, w, h, "锁定保护 · 仅系统必需", Theme.Hex("#56B8FF"), "仅 Windows 核心与外壳、内核/系统服务、驱动与硬件辅助、OEM 硬件控制、Defender 等运行必需项显示为带锁行，不能勾选。\n\n游戏、反作弊、AI 助手、远程控制、模拟器和工作软件都是普通可选程序。GameClear 自身始终排除在目标之外。");
         PaintRuleCard(g, MainX, TopY + h + gap, w, VH - 32 - (TopY + h + gap), "守卫熔断 · 不转圈", Orange, "被勾选的普通用户程序若异常自动重启，守卫最多再关闭 2 次，随后标记为“自动重启 · 已放行”。\n\n服务型、覆盖层、模拟器及高风险可选程序只尝试关闭一次，不持续追杀。");
         PaintRuleCard(g, MainX + w + gap, TopY + h + gap, w, VH - 32 - (TopY + h + gap), "解除限制 · 只恢复系统", Purple, "解除只会停止守卫、还原原来的电源方案与游戏模式。\n\n不会自动打开任何被关闭的程序，是否重新打开、什么时候打开完全由你决定。\n\n强制结束不会恢复未保存内容。");
     }
@@ -1298,7 +1298,7 @@ internal sealed class MainFormV4 : Form
         PaintSmallButton(g, SettingsLogsRect, "打开日志文件夹", _hoverSettingsLogs);
         PaintSmallButton(g, SettingsDataRect, "打开数据目录", _hoverSettingsData);
         using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 646, card.Right - 24, 646);
-        Theme.DrawText(g, "清场 GameClear  v0.5.0", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "清场 GameClear  v0.5.1", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "本地运行 · 不上传数据 · 可随时手动解除限制", FSmall, Muted, Theme.R(card.X + 36, 695, 620, 22), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "程序设置保存在当前用户的本地应用数据目录", FSmall, Subtle, Theme.R(card.Right - 390, 680, 354, 24), StringAlignment.Far, StringAlignment.Center, false, true);
     }

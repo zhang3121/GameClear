@@ -12,9 +12,9 @@ public sealed class ProtectedProcessIdentity
 }
 
 /// <summary>
-/// Identity of the launcher chain captured before UAC. Elevation can change the
-/// parent chain, so the elevated child reloads this short-lived snapshot and
-/// must treat every still-matching process as part of its own host tree.
+/// Identity of the launcher chain captured before UAC. It lets the elevated
+/// child recognize genuine GameClear instances for self-exclusion; other
+/// ancestors (DeepSeek, remote-control tools, automation) remain ordinary apps.
 /// </summary>
 public sealed class HostProtectionContext
 {

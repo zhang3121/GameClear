@@ -75,7 +75,7 @@ internal static class Program
     private static void TestHostContextAndCatalog()
     {
         Console.WriteLine();
-        Console.WriteLine("[0] Launcher-host context & safe default catalog");
+        Console.WriteLine("[0] Launcher identity & manual full-process scan");
         var ctx = HostProtectionContext.CaptureCurrent();
         Check(ctx.Processes.Any(p => p.Pid == Environment.ProcessId), "captured context includes current controller");
         Check(ctx.Processes.Count >= 2, "captured context includes launcher ancestors");
@@ -91,7 +91,11 @@ internal static class Program
         Check(liveScan.Programs.Count >= 10, "scanner lists all running programs, not only a curated shortlist");
         Check(liveScan.SelectedCount == 0, "manual-selection default selects nothing");
         Check(liveScan.Programs.Any(p => p.Locked), "drivers/system/OEM programs are visible but locked");
-        Check(liveScan.Programs.Any(p => p.Locked && p.LockReason.Contains("宿主")), "launcher host is shown as a locked row");
+        Check(liveScan.Programs.Any(p => p.Locked && p.LockReason.Contains("清场自身")), "only actual GameClear process is labeled as self and locked");
+        var aiRows = liveScan.Programs.Where(p => p.ProcessNames.Contains("deepseek harness")).ToList();
+        Check(aiRows.Count > 0 && aiRows.All(p => !p.Locked), "DeepSeek Harness host is an ordinary unlocked selectable program");
+        var wbRows = liveScan.Programs.Where(p => p.ProcessNames.Contains("workbuddy")).ToList();
+        Check(wbRows.Count > 0 && wbRows.All(p => !p.Locked && !p.Selected), "WorkBuddy is visible, unlocked and manually selectable (unchecked by default)");
         Check(liveScan.Programs.All(p => !p.Selected || !p.Locked), "no locked program can be selected");
         Console.WriteLine("  Captured chain: " + ctx.Summary);
     }
@@ -99,7 +103,7 @@ internal static class Program
     private static void TestInheritedHostProtection(string dummy)
     {
         Console.WriteLine();
-        Console.WriteLine("[5] Inherited host identity is never a clear target");
+        Console.WriteLine("[5] Launcher ancestor is an ordinary selectable target, not self");
         var launched = StartDummy(dummy);
         Check(WaitUntil(() => launched != null && CountDummy() >= 1, 3000), "controlled dummy running as simulated host");
         Process? hostProc = null;
@@ -115,18 +119,23 @@ internal static class Program
             };
             var settings = new AppSettings { GuardRespawns = true };
             using var engine = new SessionEngine(settings, applySystemTweaks: false, hostProtection: context);
+            var scan = ProcessScanner.Scan(settings, context);
+            var row = scan.Programs.FirstOrDefault(p => p.ProcessNames.Contains(DummyName, StringComparer.OrdinalIgnoreCase));
+            Check(row != null && !row.Locked && string.IsNullOrEmpty(row.LockReason), "simulated launcher process is not treated as GameClear or locked");
+            Check(row != null && !row.Selected, "unlocked launcher is unchecked by default");
             var info = new ProgramInfo
             {
-                Id = "selftest-protected-host", DisplayName = "模拟宿主", ProcessNames = [DummyName],
+                Id = "selftest-selectable-host", DisplayName = "模拟普通程序", ProcessNames = [DummyName],
                 ProcessName = DummyName, RelaunchProcess = DummyName, RelaunchPath = dummy,
                 Selected = true, Guard = true, Relaunch = true, WorkingSetBytes = 1
             };
             var started = engine.Start([info]);
-            Thread.Sleep(1200);
-            Check(CountDummy() >= 1, "protected host process is still alive");
-            Check(started.ProcessesClosed == 0 && engine.Journal!.Programs[0].KilledCount == 0, "engine refused to close a bundle containing the inherited host");
-            Check(engine.Journal!.BlockedRespawns == 0, "guard did not fight the protected host");
-            engine.Restore();
+            Check(started.ProgramsClosed == 1 && started.ProcessesClosed >= 1, "manually selected ordinary process was actually closed");
+            Check(WaitUntil(() => CountDummy() == 0, 2500), "ordinary program closed even if named in inherited context");
+            Check(engine.State == SessionState.Active && engine.Journal!.Programs[0].KilledCount >= 1, "engine journal records the manual close of the ordinary program");
+            var released = engine.Restore();
+            Thread.Sleep(900);
+            Check(released.Reopened.Count == 0 && CountDummy() == 0, "release leaves selected ordinary program closed for manual reopen");
         }
         finally
         {
@@ -164,7 +173,7 @@ internal static class Program
         // Simulate the program trying to restart itself during the game.
         var second = StartDummy(dummy);
         Check(WaitUntil(() => CountDummy() >= 1, 1800), "dummy relaunched externally during active session");
-        bool guarded = WaitUntil(() => CountDummy() == 0, 5000);
+        bool guarded = WaitUntil(() => CountDummy() == 0 && (engine.Journal?.BlockedRespawns ?? 0) >= 1, 5000);
         Check(guarded, "guard automatically closed the respawned dummy");
         Check((engine.Journal?.BlockedRespawns ?? 0) >= 1, "journal records blocked respawn count");
         Check(engine.State == SessionState.Active, "session remains Active until manual restore");

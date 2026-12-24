@@ -4,39 +4,22 @@ namespace GameClear.Core;
 
 public static class ProcessScanner
 {
-    private static readonly HashSet<string> HardProtected = new(StringComparer.OrdinalIgnoreCase)
+    // Locked rows are limited to Windows/driver/security/OEM hardware essentials.
+    // Ordinary apps (games, launchers, AI assistants, remote-control tools, work
+    // software, emulators) are deliberately selectable even if they run as a
+    // service or use a Windows package path; the user decides what to disable.
+    private static readonly HashSet<string> SystemCriticalNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        // Windows core and shell. Never selectable, even manually.
-        "system", "idle", "registry", "memory compression", "smss", "csrss", "wininit", "winlogon", "services", "lsass", "lsaiso", "dwm", "explorer", "fontdrvhost", "sihost", "ctfmon", "taskhostw", "runtimebroker", "shellexperiencehost", "startmenuexperiencehost", "searchhost", "searchapp", "textinputhost", "applicationframehost", "conhost", "dllhost", "msedgewebview2", "widgets", "widgetservice", "phoneexperiencehost", "lockapp", "logonui", "userinit", "wudfhost", "dashost", "spoolsv", "audiodg", "wmiapsrv", "wmiprvse", "unsecapp", "backgroundtaskhost", "gamebarftserver", "hpservice", "securityhealthservice", "securityhealthsystray", "smartscreen", "antimalwareservice", "mpdefendercoreservice", "msmpeng", "nissrv", "senseir", "senseorgdownload", "sensecm", "mssense", "wsctrlsvc", "mpcmdrun",
-        // Audio, input, display, networking and OEM control software.
-        "rtkaudioservice64", "rtkaudioservice", "rtkbtman4", "rtkdevicetray", "ravbg64", "ravbootstrapper", "audiosrv", "audioendpointbuilder", "nahimic3", "nahimicsvc64", "nahimicsvc32", "nahimicservice", "a hub", "control center", "controlcenter", "nvidia app", "nvcontainer", "nvdisplay.container", "nvdisplay.containerdev", "nvtelemetry", "nvsphelper64", "nvngx_update", "nvdriverchecker", "nvxdsync", "igfxem", "igfxtray", "intelcphdcpsvc", "inteldisplayaudioservice", "onelaunchservice", "dellpower", "armourieservice", "lghub_updater", "sogoucloud", "sogouime", "sgtool", "qqpinyin", "imewm", "wemeetapp",
-        // Game launchers, games and anti-cheat are never in the clear-out list.
-        "steam", "steamwebhelper", "steamservice", "gameoverlayui", "epicgameslauncher", "epicwebhelper", "epicovrservice", "wegame", "wegamehelper", "tgp_daemon", "tgp_manager", "tenio", "battle.net", "battle.net helper", "agent", "eaapp", "eadesktop", "origin", "ubisoftconnect", "upc", "riotclientservices", "riotclientux", "hyphelper", "hyp", "mihoyo", "zenlesszonezero", "yuanshen", "starrail", "bh3", "genshinimpact", "client-win64-shipping", "deltaforceclient-win64-shipping", "valorant-win64-shipping", "yysls", "ace-tray", "ace-guard", "ace-guard client", "sguard64", "sguardsvc64", "easyanticheat", "easyanticheat_eos", "beservice", "beclient_x64", "belauncher", "vgk", "vgc", "vgtray", "faceitclient", "faceitservice", "mhyprot", "mhyprot2", "mhyprot3", "anti cheat expert", "anticheatexpert", "neacomponent", "neacontinue", "neacenter", "neafsafeadapter", "tp_up", "tinyice", "lduninst",
-        // Shell/OEM helpers that are automatically restarted or are essential to the laptop.
-        "tabtip", "tabtip32", "inputapp", "gcuservice", "systraycomponent", "workbuddyhelper", "jobobjecthelper"
+        // Windows core, shell and input.
+        "system", "idle", "registry", "memory compression", "smss", "csrss", "wininit", "winlogon", "services", "lsass", "lsaiso", "dwm", "explorer", "fontdrvhost", "sihost", "ctfmon", "taskhostw", "runtimebroker", "shellexperiencehost", "startmenuexperiencehost", "searchhost", "searchapp", "textinputhost", "applicationframehost", "conhost", "dllhost", "msedgewebview2", "lockapp", "logonui", "userinit", "wudfhost", "dashost", "spoolsv", "audiodg", "wmiapsrv", "wmiprvse", "unsecapp", "hpservice", "tabtip", "tabtip32", "inputapp",
+        // Defender / security.
+        "securityhealthservice", "securityhealthsystray", "smartscreen", "antimalwareservice", "mpdefendercoreservice", "msmpeng", "nissrv", "senseir", "senseorgdownload", "sensecm", "mssense", "wsctrlsvc", "mpcmdrun",
+        // Audio, input, display, networking drivers and OEM hardware control.
+        "rtkaudioservice64", "rtkaudioservice", "rtkbtman4", "rtkdevicetray", "ravbg64", "ravbootstrapper", "audiosrv", "audioendpointbuilder", "nahimic3", "nahimicsvc64", "nahimicsvc32", "nahimicservice", "nahimicnotifsys", "senaryaudioapp", "wavesaudioservice", "waves syssvc", "a-volute ns", "a hub", "control center", "controlcenter", "nvidia app", "nvcontainer", "nvdisplay.container", "nvdisplay.containerdev", "nvtelemetry", "nvsphelper64", "nvngx_update", "nvdriverchecker", "nvxdsync", "igfxem", "igfxtray", "intelcphdcpsvc", "inteldisplayaudioservice", "onelaunchservice", "dellpower", "armourieservice", "lghub_updater", "gcuservice", "systraycomponent", "fvcontainer"
     };
 
-    private static readonly HashSet<string> KeepExtra = new(StringComparer.OrdinalIgnoreCase)
-    {
-        // Work/creative editors stay protected. Large AI assistants WorkBuddy and
-        // DeepSeek Harness are deliberately handled by Catalog as opt-out targets.
-        "wechatdevtools", "hxoutlook", "onecommander", "powertoys", "everything", "listary", "bandizip", "7zfm", "winrar", "winword", "excel", "powerpnt", "wps", "et", "wpp", "acrobat", "photoshop", "illustrator", "premiere pro", "afterfx", "blender", "unity", "devenv", "idea64", "pycharm64", "webstorm64", "code", "cursor", "sublime_text", "notepad++", "notepad", "mspaint", "snippingtool", "calculatorapp", "systemsettings", "taskmgr", "mmc", "regedit", "cmd", "powershell", "pwsh", "windowsterminal", "wt", "openwith", "credentialui", "useraccountcontrol", "consent", "wscript", "cscript", "mshta", "rundll32", "explorer",
-        // Audio effects, Windows companion features and other vendor helpers.
-        "senaryaudioapp", "nahimicnotifsys", "wavesaudioservice", "waves syssvc", "fvcontainer", "crossdeviceservice",
-        "crashpad_handler", "promecefpluginhost", "promecefsubprocess", "a-volute ns", "microsoftstartfeedprovider",
-        // WPS services/helpers and Visual Studio updater are work software, not game bloat.
-        "wpscloudsvr", "wpscenter", "wpsupdate", "wpscloudsync", "wpsnotify", "wpscloudsvc", "wpsmail", "kingsoft",
-        "backgrounddownload", "servicehub.roslyncodeanalysisservice", "servicehub.host.dotnet.x64", "servicehub.threadservice", "vsixinstaller"
-    };
-
-    public static bool IsHardProtectedName(string name)
-    {
-        string n = Normalize(name);
-        return HardProtected.Contains(n)
-            || KeepExtra.Contains(n)
-            || n.EndsWith("-win64-shipping", StringComparison.OrdinalIgnoreCase)
-            || n.EndsWith("-win64-shipping.exe", StringComparison.OrdinalIgnoreCase);
-    }
+    /// <summary>Names that must never be this application's target even if a third-party service shares them.</summary>
+    public static bool IsHardProtectedName(string name) => SystemCriticalNames.Contains(Normalize(name));
 
     public static bool IsInsideWindows(string? path)
     {
@@ -54,15 +37,6 @@ public static class ProcessScanner
             || path.StartsWith(@"C:\Program Files\WindowsApps\", StringComparison.OrdinalIgnoreCase)
             || path.Contains(@"\Program Files\OEM\", StringComparison.OrdinalIgnoreCase)
             || path.Contains(@"\AiStoneService\", StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>Children owned by an AI assistant bundle die with its root process tree; don't list them separately.</summary>
-    public static bool IsBundleOwnedPath(string? path)
-    {
-        if (string.IsNullOrEmpty(path)) return false;
-        return path.Contains(@"\.workbuddy\", StringComparison.OrdinalIgnoreCase)
-            || path.Contains(@"\workbuddy\resources\", StringComparison.OrdinalIgnoreCase)
-            || path.Contains(@"\deepseek\resources\", StringComparison.OrdinalIgnoreCase);
     }
 
     public static string Normalize(string processName)
@@ -87,11 +61,7 @@ public static class ProcessScanner
     public static ScanSnapshot Scan(AppSettings settings, HostProtectionContext? inheritedProtection = null)
     {
         var snapshot = new ScanSnapshot();
-        var ownPids = NativeMethods.GetSelfAndAncestorPids();
         var parentMap = NativeMethods.GetParentProcessIds();
-        int currentSession;
-        try { currentSession = Process.GetCurrentProcess().SessionId; } catch { currentSession = -1; }
-
         var raw = new List<RawProcess>();
         foreach (var p in Process.GetProcesses())
         {
@@ -121,25 +91,24 @@ public static class ProcessScanner
             }
         }
         snapshot.TotalProcessCount = raw.Count;
-        // Self/ancestors, Windows, OEM/driver helpers, editors and children
-        // physically installed inside an AI bundle are protected from selection.
-        var hostPids = new HashSet<int>(ownPids);
+        // Only GameClear's own process instance is "self". Launcher ancestors and
+        // other ordinary apps are deliberately NOT self-locked.
+        var selfPids = new HashSet<int> { Environment.ProcessId };
         if (inheritedProtection != null)
         {
             var aliveInherited = inheritedProtection.GetAlivePids();
-            // Only protect an inherited PID when it still refers to the same process instance.
             foreach (var r in raw)
             {
                 var identity = inheritedProtection.Processes.FirstOrDefault(i => i.Pid == r.Pid);
                 if (identity == null) continue;
                 if (identity.StartTicksUtc != 0 && r.StartTicksUtc != 0 && identity.StartTicksUtc != r.StartTicksUtc) continue;
-                if (aliveInherited.Contains(r.Pid)) hostPids.Add(r.Pid);
+                if (aliveInherited.Contains(r.Pid) && string.Equals(identity.Name, "gameclear", StringComparison.OrdinalIgnoreCase)) selfPids.Add(r.Pid);
             }
         }
-        var protectedPids = new HashSet<int>(hostPids);
+        var protectedPids = new HashSet<int>(selfPids);
         foreach (var r in raw)
         {
-            if (IsHardProtectedName(r.Name) || IsProtectedInstallPath(r.Path) || IsBundleOwnedPath(r.Path))
+            if (IsHardProtectedName(r.Name) || IsProtectedInstallPath(r.Path))
                 protectedPids.Add(r.Pid);
         }
         snapshot.ProtectedCount = protectedPids.Count;
@@ -151,13 +120,12 @@ public static class ProcessScanner
             matchedNames.UnionWith(names);
             var hits = raw.Where(r => names.Contains(r.Name)).ToList();
             if (hits.Count == 0) continue;
-            // Every running program is visible. A bundle containing this app, a
-            // host/ancestor, a driver/OEM helper or a non-interactive service is
-            // shown as locked and cannot be selected.
-            bool hasHost = hits.Any(h => hostPids.Contains(h.Pid));
-            bool locked = hasHost || hits.Any(h => protectedPids.Contains(h.Pid) || h.SessionId != currentSession);
-            string lockReason = hasHost ? "清场自身 / 宿主进程"
-                : locked ? (hits.Any(h => h.SessionId != currentSession) ? "系统服务 / 驱动 · 保护" : "系统关键 / 驱动 · 保护") : "";
+            // Every running program is visible. Only real Windows/driver/OEM
+            // essentials and GameClear itself are locked; ordinary apps including
+            // AI assistants, remote tools and games remain manually selectable.
+            bool locked = hits.Any(h => protectedPids.Contains(h.Pid));
+            string lockReason = !locked ? ""
+                : hits.Any(h => selfPids.Contains(h.Pid)) ? "清场自身 · 保护" : "系统关键 / 驱动 · 保护";
 
             string relaunchTarget = Normalize(string.IsNullOrEmpty(entry.RelaunchProcess) ? entry.ProcessNames.FirstOrDefault() ?? "" : entry.RelaunchProcess);
             var relaunchHit = hits.FirstOrDefault(h => h.Name.Equals(relaunchTarget, StringComparison.OrdinalIgnoreCase)) ?? hits[0];
@@ -194,12 +162,10 @@ public static class ProcessScanner
         foreach (var group in raw.Where(r => !matchedNames.Contains(r.Name)).GroupBy(r => r.Name))
         {
             var hits = group.ToList();
-            bool hasHost = hits.Any(h => hostPids.Contains(h.Pid));
-            bool otherSession = hits.Any(h => h.SessionId != currentSession);
+            bool isSelf = hits.Any(h => selfPids.Contains(h.Pid));
             bool systemPath = hits.All(h => IsProtectedInstallPath(h.Path) || string.IsNullOrEmpty(h.Path));
-            bool locked = hasHost || otherSession || systemPath || hits.Any(h => protectedPids.Contains(h.Pid)) || IsHardProtectedName(group.Key);
-            string lockReason = hasHost ? "清场自身 / 宿主进程"
-                : locked ? (otherSession ? "系统服务 / 驱动 · 保护" : "系统关键 / 硬件驱动 · 保护") : "";
+            bool locked = isSelf || systemPath || hits.Any(h => protectedPids.Contains(h.Pid)) || IsHardProtectedName(group.Key);
+            string lockReason = !locked ? "" : isSelf ? "清场自身 · 保护" : "系统关键 / 硬件驱动 · 保护";
             long ws = hits.Sum(h => h.WorkingSet);
             var usable = hits.FirstOrDefault(h => !string.IsNullOrEmpty(h.Path));
             string id = "manual:" + group.Key;

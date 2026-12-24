@@ -11,9 +11,9 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
-    <Version>0.5.0</Version>
-    <FileVersion>0.5.0.0</FileVersion>
-    <InformationalVersion>0.5.0 - manual selection and settings-only release</InformationalVersion>
+    <Version>0.5.1</Version>
+    <FileVersion>0.5.1.0</FileVersion>
+    <InformationalVersion>0.5.1 - ordinary apps selectable, only GameClear self protected</InformationalVersion>
     <Product>清场 GameClear</Product>
     <AssemblyTitle>清场 GameClear</AssemblyTitle>
     <Description>为游戏腾出内存与显存的一键游戏会话工具</Description>

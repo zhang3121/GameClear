@@ -37,7 +37,7 @@ internal static class Program
             if (elevatedHandoff)
             {
                 hostContext = HostProtectionContext.LoadFresh() ?? HostProtectionContext.CaptureCurrent();
-                AppLog.Info("Elevated instance restoring inherited host protection: " + hostContext.Summary);
+                AppLog.Info("Elevated instance loaded launcher context for self-only protection: " + hostContext.Summary);
             }
             else
             {
@@ -45,10 +45,10 @@ internal static class Program
                 if (!Elevation.IsAdministrator())
                 {
                     hostContext.Save();
-                    AppLog.Info("Captured host protection: " + hostContext.Summary);
+                    AppLog.Info("Captured launcher context for self-only protection: " + hostContext.Summary);
                 }
             }
-            AppLog.Info($"GameClear v0.5.0 starting | admin={Elevation.IsAdministrator()} | dpiScale={Theme.Scale:0.###} | pid={Environment.ProcessId} | args={string.Join(" ", args)}");
+            AppLog.Info($"GameClear v0.5.1 starting | admin={Elevation.IsAdministrator()} | dpiScale={Theme.Scale:0.###} | pid={Environment.ProcessId} | args={string.Join(" ", args)}");
             Application.Run(new MainFormV4(args, single, hostContext));
         }
         catch (Exception ex)

@@ -324,8 +324,21 @@ public sealed class SessionEngine : IDisposable
 
     private (List<int> Pids, long FreedWorkingSet) TerminateNames(IEnumerable<string> names)
     {
-        var protectedPids = NativeMethods.GetSelfAndAncestorPids();
-        if (_hostProtection != null) protectedPids.UnionWith(_hostProtection.GetAlivePids());
+        // The only inviolable identity is GameClear itself (any running instance).
+        // Launcher ancestors such as DeepSeek/remote tools are ordinary apps and
+        // may be selected by the user; they are never treated as "self".
+        var protectedPids = new HashSet<int> { Environment.ProcessId };
+        string selfName = ProcessScanner.Normalize(Process.GetCurrentProcess().ProcessName);
+        foreach (var proc in Process.GetProcesses())
+        {
+            try
+            {
+                if (proc.Id > 4 && string.Equals(ProcessScanner.Normalize(proc.ProcessName), selfName, StringComparison.OrdinalIgnoreCase))
+                    protectedPids.Add(proc.Id);
+            }
+            catch { }
+            finally { proc.Dispose(); }
+        }
         var normalized = names.Select(ProcessScanner.Normalize)
             .Where(n => !string.IsNullOrWhiteSpace(n) && n.Length <= 200)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -334,30 +347,8 @@ public sealed class SessionEngine : IDisposable
         var pids = new List<int>();
         long freed = 0;
 
-        // Never kill a whole tree that contains this process, an ancestor, or an
-        // inherited host identity. Check this before touching any member.
+        // If a selected bundle directly contains GameClear itself, skip it.
         bool touchesProtected = false;
-        foreach (int pid in protectedPids)
-        {
-            int cursor = pid;
-            for (int depth = 0; depth < 64; depth++)
-            {
-                if (!parentMap.TryGetValue(cursor, out int parent) || parent <= 0 || parent == cursor) break;
-                try
-                {
-                    using var ancestor = Process.GetProcessById(parent);
-                    if (normalized.Contains(ProcessScanner.Normalize(ancestor.ProcessName)))
-                    {
-                        touchesProtected = true;
-                        break;
-                    }
-                }
-                catch { }
-                cursor = parent;
-            }
-            if (touchesProtected) break;
-        }
-
         var candidates = new Dictionary<int, long>();
         foreach (var proc in Process.GetProcesses())
         {
@@ -377,7 +368,7 @@ public sealed class SessionEngine : IDisposable
         }
         if (touchesProtected)
         {
-            AppLog.Warn("Skipped closing a process group because it contains GameClear's host or a protected identity: " + string.Join(",", normalized));
+            AppLog.Warn("Skipped closing a process group because it directly contains GameClear itself: " + string.Join(",", normalized));
             return (pids, freed);
         }
         if (candidates.Count == 0) return (pids, freed);
@@ -392,6 +383,7 @@ public sealed class SessionEngine : IDisposable
             grew = false;
             foreach (var pair in parentMap)
             {
+                // Descendants include the launcher/DeepSeek tree, but GameClear's own PID is never added.
                 if (killSet.Contains(pair.Key) || protectedPids.Contains(pair.Key) || pair.Key <= 4) continue;
                 if (killSet.Contains(pair.Value))
                 {
