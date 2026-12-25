@@ -7,25 +7,29 @@ internal static class Theme
 {
     internal static float Scale { get; set; } = 1f;
 
-    internal static readonly Color Bg = Hex("#080E1A");
-    internal static readonly Color BgTop = Hex("#0B1322");
-    internal static readonly Color Card = Hex("#101A2C");
-    internal static readonly Color CardBorder = Hex("#22334D");
-    internal static readonly Color Row = Hex("#121C2F");
-    internal static readonly Color RowHover = Hex("#1A2941");
-    internal static readonly Color Track = Hex("#223149");
-    internal static readonly Color Text = Hex("#F3F7FF");
-    internal static readonly Color TextSoft = Hex("#C9D6EA");
-    internal static readonly Color Muted = Hex("#8FA2C0");
-    internal static readonly Color Subtle = Hex("#637592");
-    internal static readonly Color Accent = Hex("#3CE8A5");
-    internal static readonly Color AccentTeal = Hex("#19D4C1");
-    internal static readonly Color AccentBlue = Hex("#48B7FF");
-    internal static readonly Color Gpu = Hex("#8A9BFF");
-    internal static readonly Color Active = Hex("#FFB454");
-    internal static readonly Color ActiveHot = Hex("#FF7E57");
-    internal static readonly Color Danger = Hex("#FF6F82");
-    internal static readonly Color Pill = Hex("#1A2940");
+    internal static string ThemeId { get; private set; } = "teal";
+    internal static ThemePalette P => ThemePalettes.Get(ThemeId);
+    internal static void UseTheme(string? id) { ThemeId = ThemePalettes.Get(id).Id; }
+
+    internal static Color Bg => P.BgBottom;
+    internal static Color BgTop => P.BgTop;
+    internal static Color Card => P.CardTop;
+    internal static Color CardBorder => P.CardBorder;
+    internal static Color Row => P.RowBg;
+    internal static Color RowHover => P.RowHover;
+    internal static Color Track => P.CardBorder;
+    internal static Color Text => P.Ink;
+    internal static Color TextSoft => P.TextSoft;
+    internal static Color Muted => P.Muted;
+    internal static Color Subtle => P.Subtle;
+    internal static Color Accent => P.Accent;
+    internal static Color AccentTeal => P.Accent2;
+    internal static Color AccentBlue => P.Blue;
+    internal static Color Gpu => P.Purple;
+    internal static Color Active => P.Orange;
+    internal static Color ActiveHot => P.OrangeHot;
+    internal static Color Danger => P.Red;
+    internal static Color Pill => P.CardBottom;
 
     internal static readonly Font HeroTitle = F(41, FontStyle.Bold);
     internal static readonly Font HeroEyebrow = F(12, FontStyle.Bold);
@@ -55,7 +59,11 @@ internal static class Theme
     internal static Font F(float px, FontStyle style = FontStyle.Regular) =>
         new("Microsoft YaHei UI", px, style, GraphicsUnit.Pixel);
 
-    internal static Color Hex(string hex) => ColorTranslator.FromHtml(hex);
+    internal static Color Hex(string hex)
+    {
+        var raw = ColorTranslator.FromHtml(hex);
+        return ThemeId == "teal" ? raw : ThemeColorMap.Map(hex.ToLowerInvariant(), raw, P);
+    }
     internal static Color A(Color c, int alpha) => Color.FromArgb(Math.Clamp(alpha, 0, 255), c.R, c.G, c.B);
 
     internal static GraphicsPath Round(RectangleF r, float radius)
@@ -74,6 +82,16 @@ internal static class Theme
     internal static void FillRound(Graphics g, Color color, RectangleF r, float radius)
     {
         using var path = Round(r, radius);
+        if (color == Card && r.Width >= 78 && r.Height >= 56)
+        {
+            using var baseBrush = new LinearGradientBrush(r, P.CardTop, P.CardBottom, 32f) { WrapMode = WrapMode.TileFlipXY };
+            g.FillPath(baseBrush, path);
+            using var wash = new LinearGradientBrush(r, A(P.Accent, P.IsLight ? 13 : 22), A(P.Accent, 0), 42f);
+            g.FillPath(wash, path);
+            using var edge = new Pen(A(P.CardHighlight, P.IsLight ? 170 : 38), 0.8f);
+            g.DrawPath(edge, path);
+            return;
+        }
         using var b = new SolidBrush(color);
         g.FillPath(b, path);
     }

@@ -185,13 +185,14 @@ internal static class Program
         Check(sample.Fans.All(f => f.Rpm == null || f.Rpm >= 0), "fan RPM is either a real nonnegative reading or explicitly unavailable");
         Check(sample.FanCount == sample.Fans.Count, "fan module count equals detected cooling devices/sensors");
         Console.WriteLine($"  {sample.CpuName}: {sample.CpuLoadPercent:0.0}% @ {sample.CpuFrequencyMhz:0} MHz, temp={sample.CpuTemperatureC?.ToString("0") ?? "unavailable"}°C, fans={sample.Fans.Count} [{string.Join("; ", sample.Fans.Select(f => $"{f.Name}:{(f.Rpm.HasValue ? f.Rpm.Value.ToString("0") + " RPM" : "unavailable")}"))}]");
-        var prefs = new AppSettings { SchemaVersion = SettingsStore.CurrentSchemaVersion, SidebarCollapsed = true };
+        var prefs = new AppSettings { SchemaVersion = SettingsStore.CurrentSchemaVersion, SidebarCollapsed = true, ThemeId = "violet" };
         prefs.DashboardModuleOrder.AddRange(["metric:cpu_temp", "metric:cpu_load", "fan:fan-1"]);
         prefs.HiddenDashboardModules.Add("metric:gpu_temp");
         SettingsStore.Save(prefs);
         var loaded = SettingsStore.Load();
         Check(loaded.SidebarCollapsed && loaded.DashboardModuleOrder.SequenceEqual(prefs.DashboardModuleOrder), "sidebar state and custom dashboard module order persist");
         Check(loaded.HiddenDashboardModules.Contains("metric:gpu_temp") && !loaded.HiddenDashboardModules.Contains("metric:cpu_load"), "hidden dashboard module set persists independently");
+        Check(loaded.ThemeId == "violet", "selected color palette persists in settings");
         SettingsStore.Save(new AppSettings { SchemaVersion = SettingsStore.CurrentSchemaVersion, GuardRespawns = true });
     }
 

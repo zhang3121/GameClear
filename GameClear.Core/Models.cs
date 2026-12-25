@@ -75,6 +75,8 @@ public sealed class AppSettings
     /// <summary>Selections made only while Advanced Mode is on; cleared when it is turned off.</summary>
     public HashSet<string> AdvancedSelectedIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool SidebarCollapsed { get; set; }
+    /// <summary>UI palette: teal (classic), black, white, violet or ocean.</summary>
+    public string ThemeId { get; set; } = "teal";
     /// <summary>User-defined left-to-right, top-to-bottom order of dashboard telemetry modules.</summary>
     public List<string> DashboardModuleOrder { get; set; } = [];
     /// <summary>Telemetry modules the user chose not to display.</summary>

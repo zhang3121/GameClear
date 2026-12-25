@@ -1,4 +1,5 @@
 using System.Drawing.Text;
+using System.Diagnostics;
 using GameClear.Core;
 
 namespace GameClear.App;
@@ -21,6 +22,7 @@ internal static class Program
                 Theme.Scale = Math.Clamp(g.DpiX / 96f, 1f, 3f);
             }
             AppPaths.Ensure();
+            Theme.UseTheme(SettingsStore.Load().ThemeId);
             if (SelfUpdater.IsUpdaterInvocation(args))
             {
                 Environment.ExitCode = SelfUpdater.RunInstaller(args);
@@ -54,8 +56,16 @@ internal static class Program
                     AppLog.Info("Captured launcher context for self-only protection: " + hostContext.Summary);
                 }
             }
-            AppLog.Info($"GameClear v0.8.0 starting | admin={Elevation.IsAdministrator()} | dpiScale={Theme.Scale:0.###} | pid={Environment.ProcessId} | args={string.Join(" ", args)}");
-            Application.Run(new MainFormV4(args, single, hostContext));
+            AppLog.Info($"GameClear v0.9.0 starting | admin={Elevation.IsAdministrator()} | dpiScale={Theme.Scale:0.###} | pid={Environment.ProcessId} | args={string.Join(" ", args)}");
+            var mainForm = new MainFormV4(args, single, hostContext);
+            Application.Run(mainForm);
+            if (mainForm.RestartForTheme)
+            {
+                string target = Environment.ProcessPath ?? "";
+                single.Dispose();
+                if (target.Length > 0)
+                    Process.Start(new ProcessStartInfo(target, SelfUpdater.SkipCheckSwitch) { UseShellExecute = true });
+            }
         }
         catch (Exception ex)
         {

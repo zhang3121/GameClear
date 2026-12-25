@@ -11,9 +11,9 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
-    <Version>0.8.0</Version>
-    <FileVersion>0.8.0.0</FileVersion>
-    <InformationalVersion>0.8.0 - compact sidebar and customizable CPU/GPU/fan dashboard modules</InformationalVersion>
+    <Version>0.9.0</Version>
+    <FileVersion>0.9.0.0</FileVersion>
+    <InformationalVersion>0.9.0 - premium gradient palettes with pure black and pure white themes</InformationalVersion>
     <Product>清场 GameClear</Product>
     <AssemblyTitle>清场 GameClear</AssemblyTitle>
     <Description>为游戏腾出内存与显存的一键游戏会话工具</Description>

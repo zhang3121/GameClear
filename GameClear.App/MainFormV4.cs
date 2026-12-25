@@ -50,12 +50,27 @@ internal sealed class MainFormV4 : Form
     private RectangleF SettingsLogsRect => Theme.R(MainX + 36, 572, 170, 42);
     private RectangleF SettingsDataRect => Theme.R(MainX + 222, 572, 170, 42);
     private RectangleF SettingsUpdateRect => Theme.R(MainX + 408, 572, 152, 42);
+    private RectangleF SettingsThemeRect => Theme.R(MainX + 576, 572, 152, 42);
 
-    private static readonly Color BgA = Theme.Hex("#1D3A3B"), BgB = Theme.Hex("#132829");
-    private static readonly Color SideA = Theme.Hex("#224042"), SideB = Theme.Hex("#183435");
-    private static readonly Color Card = Theme.Hex("#142425"), CardHover = Theme.Hex("#192D2E"), RowBg = Theme.Hex("#182B2C"), RowHover = Theme.Hex("#223C3C");
-    private static readonly Color CardLine = Theme.Hex("#223C3C"), Ink = Theme.Hex("#F2F8F5"), Muted = Theme.Hex("#9DB8B3"), Subtle = Theme.Hex("#6F938E");
-    private static readonly Color Mint = Theme.Hex("#52E4B8"), MintDeep = Theme.Hex("#1DC9B3"), Orange = Theme.Hex("#FFB866"), Red = Theme.Hex("#FF7E8C"), Blue = Theme.Hex("#5B9AFF"), Purple = Theme.Hex("#9194FF");
+    private static ThemePalette Pal => Theme.P;
+    private static Color BgA => Pal.BgTop;
+    private static Color BgB => Pal.BgBottom;
+    private static Color SideA => Pal.SideTop;
+    private static Color SideB => Pal.SideBottom;
+    private static Color Card => Pal.CardTop;
+    private static Color CardHover => Pal.CardHover;
+    private static Color RowBg => Pal.RowBg;
+    private static Color RowHover => Pal.RowHover;
+    private static Color CardLine => Pal.CardBorder;
+    private static Color Ink => Pal.Ink;
+    private static Color Muted => Pal.Muted;
+    private static Color Subtle => Pal.Subtle;
+    private static Color Mint => Pal.Accent;
+    private static Color MintDeep => Pal.Accent2;
+    private static Color Orange => Pal.Orange;
+    private static Color Red => Pal.Red;
+    private static Color Blue => Pal.Blue;
+    private static Color Purple => Pal.Purple;
     private static readonly Font FRegular = Theme.F(15), FSmall = Theme.F(13), FTiny = Theme.F(11.5f, FontStyle.Bold), FTinyRegular = Theme.F(11.5f);
     private static readonly Font FNav = Theme.F(16.5f), FNavBold = Theme.F(16.5f, FontStyle.Bold), FTitle = Theme.F(26, FontStyle.Bold);
     private static readonly Font FCardLabel = Theme.F(14), FBig = Theme.F(32, FontStyle.Bold), FCardValue = Theme.F(31, FontStyle.Bold), FCardUnit = Theme.F(15, FontStyle.Bold);
@@ -106,9 +121,11 @@ internal sealed class MainFormV4 : Form
     private float _dashboardScroll, _dashboardScrollThumbGrab;
     private bool _hoverHistoryLogs, _hoverHistoryData, _hoverSettingsLogs, _hoverSettingsData, _hoverSettingsGuard;
     private bool _hoverSettingsUpdate, _checkingUpdate, _downloadingUpdate;
+    private bool _hoverSettingsTheme, _restartForTheme;
     private DateTime _lastUpdateCheckUtc = DateTime.MinValue;
     private List<HistoryRow>? _historyRows;
     private const int HotkeyId = 0x4743;
+    internal bool RestartForTheme => _restartForTheme;
 
     private sealed class HistoryRow { public DateTime Started; public int Programs; public int Recloses; }
 
@@ -917,6 +934,16 @@ internal sealed class MainFormV4 : Form
         Invalidate();
     }
 
+    private void ChooseColorTheme()
+    {
+        using var dialog = new ThemePickerDialog(_settings.ThemeId);
+        if (dialog.ShowDialog(this) != DialogResult.OK || string.Equals(dialog.SelectedId, _settings.ThemeId, StringComparison.OrdinalIgnoreCase)) return;
+        _settings.ThemeId = dialog.SelectedId;
+        SettingsStore.Save(_settings);
+        AppLog.Info("Color theme selected: " + dialog.SelectedId + "; restarting UI to apply palette");
+        _restartForTheme = true; _reallyExit = true; _timer.Stop(); _tray.Visible = false; Close();
+    }
+
     private (RectangleF Track, RectangleF Thumb, int Max) ProgramScrollGeometry()
     {
         int visible = VisibleProgramRows();
@@ -1030,13 +1057,14 @@ internal sealed class MainFormV4 : Form
         bool hsl = _page == Page.Settings && Hit(SettingsLogsRect, x, y), hsd = _page == Page.Settings && Hit(SettingsDataRect, x, y), hsg = _page == Page.Settings && Hit(SettingsGuardRow(), x, y) && CanEdit;
         bool hadv = _page == Page.Settings && Hit(SettingsAdvancedRow(), x, y) && CanEdit;
         bool hup = _page == Page.Settings && Hit(SettingsUpdateRect, x, y) && !_checkingUpdate && !_busy && !_refreshing;
+        bool htheme = _page == Page.Settings && Hit(SettingsThemeRect, x, y);
         int hrw = _refreshing ? -1 : ProgramIndexAt(x, y);
         if (hrw >= 0 && _scan.Programs[hrw].Locked) hrw = -1;
         bool hps = IsProgramScrollHit(x, y);
         bool hds = IsDashboardScrollHit(x, y);
-        bool changed = nav != _hoverNav || hc != _hoverClose || hm != _hoverMin || hx != _hoverMax || hs != _hoverSettingsNav || hside != _hoverSidebarToggle || hcustom != _hoverCustomizeModules || hds != _hoverDashboardScroll || ha != _hoverAction || hgo != _hoverGuardOption || hv != _hoverViewAll || hr != _hoverRefresh || hslAll != _hoverSelectAll || hps != _hoverProgramScroll || hhl != _hoverHistoryLogs || hhd != _hoverHistoryData || hsl != _hoverSettingsLogs || hsd != _hoverSettingsData || hsg != _hoverSettingsGuard || hadv != _hoverSettingsAdvanced || hup != _hoverSettingsUpdate || hrw != _hoverRow;
-        _hoverNav = nav; _hoverClose = hc; _hoverMin = hm; _hoverMax = hx; _hoverSettingsNav = hs; _hoverSidebarToggle = hside; _hoverCustomizeModules = hcustom; _hoverDashboardScroll = hds; _hoverAction = ha; _hoverGuardOption = hgo; _hoverViewAll = hv; _hoverRefresh = hr; _hoverSelectAll = hslAll; _hoverProgramScroll = hps; _hoverHistoryLogs = hhl; _hoverHistoryData = hhd; _hoverSettingsLogs = hsl; _hoverSettingsData = hsd; _hoverSettingsGuard = hsg; _hoverSettingsAdvanced = hadv; _hoverSettingsUpdate = hup; _hoverRow = hrw;
-        Cursor = (hps || hds) ? Cursors.SizeNS : (nav >= 0 || hc || hm || hx || hs || hside || hcustom || ha || hgo >= 0 || hv || hr || hslAll || hhl || hhd || hsl || hsd || hsg || hadv || hup || hrw >= 0) ? Cursors.Hand : Cursors.Default;
+        bool changed = nav != _hoverNav || hc != _hoverClose || hm != _hoverMin || hx != _hoverMax || hs != _hoverSettingsNav || hside != _hoverSidebarToggle || hcustom != _hoverCustomizeModules || hds != _hoverDashboardScroll || ha != _hoverAction || hgo != _hoverGuardOption || hv != _hoverViewAll || hr != _hoverRefresh || hslAll != _hoverSelectAll || hps != _hoverProgramScroll || hhl != _hoverHistoryLogs || hhd != _hoverHistoryData || hsl != _hoverSettingsLogs || hsd != _hoverSettingsData || hsg != _hoverSettingsGuard || hadv != _hoverSettingsAdvanced || hup != _hoverSettingsUpdate || htheme != _hoverSettingsTheme || hrw != _hoverRow;
+        _hoverNav = nav; _hoverClose = hc; _hoverMin = hm; _hoverMax = hx; _hoverSettingsNav = hs; _hoverSidebarToggle = hside; _hoverCustomizeModules = hcustom; _hoverDashboardScroll = hds; _hoverAction = ha; _hoverGuardOption = hgo; _hoverViewAll = hv; _hoverRefresh = hr; _hoverSelectAll = hslAll; _hoverProgramScroll = hps; _hoverHistoryLogs = hhl; _hoverHistoryData = hhd; _hoverSettingsLogs = hsl; _hoverSettingsData = hsd; _hoverSettingsGuard = hsg; _hoverSettingsAdvanced = hadv; _hoverSettingsUpdate = hup; _hoverSettingsTheme = htheme; _hoverRow = hrw;
+        Cursor = (hps || hds) ? Cursors.SizeNS : (nav >= 0 || hc || hm || hx || hs || hside || hcustom || ha || hgo >= 0 || hv || hr || hslAll || hhl || hhd || hsl || hsd || hsg || hadv || hup || htheme || hrw >= 0) ? Cursors.Hand : Cursors.Default;
         if (changed) Invalidate();
         base.OnMouseMove(e);
     }
@@ -1044,7 +1072,7 @@ internal sealed class MainFormV4 : Form
     protected override void OnMouseLeave(EventArgs e)
     {
         _hoverNav = -1; _hoverRow = -1; _hoverGuardOption = -1; _hoverClose = _hoverMin = _hoverMax = _hoverAction = _hoverViewAll = _hoverSettingsNav = _hoverRefresh = _hoverSelectAll = _hoverProgramScroll = _hoverSidebarToggle = _hoverCustomizeModules = _hoverDashboardScroll = false;
-        _hoverHistoryLogs = _hoverHistoryData = _hoverSettingsLogs = _hoverSettingsData = _hoverSettingsGuard = _hoverSettingsAdvanced = _hoverSettingsUpdate = false;
+        _hoverHistoryLogs = _hoverHistoryData = _hoverSettingsLogs = _hoverSettingsData = _hoverSettingsGuard = _hoverSettingsAdvanced = _hoverSettingsUpdate = _hoverSettingsTheme = false;
         Invalidate(); base.OnMouseLeave(e);
     }
 
@@ -1088,6 +1116,7 @@ internal sealed class MainFormV4 : Form
                 if (Hit(SettingsLogsRect, x, y)) { OpenLogs(); return; }
                 if (Hit(SettingsDataRect, x, y)) { OpenData(); return; }
                 if (Hit(SettingsUpdateRect, x, y) && !_checkingUpdate && !_busy && !_refreshing) { _ = CheckForUpdatesAsync(true); return; }
+                if (Hit(SettingsThemeRect, x, y)) { ChooseColorTheme(); return; }
             }
             if (y < 66 && e.Clicks >= 2) { ToggleMaximize(); return; }
             if (WindowState == FormWindowState.Normal && (y < 66 || x < SidebarW))
@@ -1215,7 +1244,7 @@ internal sealed class MainFormV4 : Form
         float settingsIconX = collapsed ? sr.X + (sr.Width - 20) / 2f : sr.X + 17;
         DrawNavIcon(g, 4, Theme.R(settingsIconX, sr.Y + 12, 20, 20), sActive ? Mint : Theme.Hex("#B2CBC6"));
         if (!collapsed) Theme.DrawText(g, "设置", sActive ? FNavBold : FNav, sActive ? Ink : Theme.Hex("#B2CBC6"), Theme.R(sr.X + 48, sr.Y - 0.5f, 140, sr.Height), StringAlignment.Near, StringAlignment.Center, false, false);
-        if (!collapsed) Theme.DrawText(g, "v0.8.0", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
+        if (!collapsed) Theme.DrawText(g, "v0.9.0", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
         // Real collapse / expand control in the upper-left rail.
         var toggle = SidebarToggleRect;
         if (_hoverSidebarToggle) Theme.FillRound(g, Theme.Hex("#29494A"), toggle, 9);
@@ -1844,8 +1873,9 @@ internal sealed class MainFormV4 : Form
         PaintSmallButton(g, SettingsLogsRect, "打开日志文件夹", _hoverSettingsLogs);
         PaintSmallButton(g, SettingsDataRect, "打开数据目录", _hoverSettingsData);
         PaintSmallButton(g, SettingsUpdateRect, _checkingUpdate ? "检查中…" : _downloadingUpdate ? "正在更新…" : "检查更新", _hoverSettingsUpdate, enabled: !_checkingUpdate && !_busy && !_refreshing);
+        PaintSmallButton(g, SettingsThemeRect, "配色主题", _hoverSettingsTheme);
         using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 646, card.Right - 24, 646);
-        Theme.DrawText(g, "清场 GameClear  v0.8.0", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "清场 GameClear  v0.9.0", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "本地运行 · 不上传数据 · 可随时手动解除限制", FSmall, Muted, Theme.R(card.X + 36, 695, 620, 22), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "程序设置保存在当前用户的本地应用数据目录", FSmall, Subtle, Theme.R(card.Right - 390, 680, 354, 24), StringAlignment.Far, StringAlignment.Center, false, true);
     }
