@@ -48,7 +48,7 @@ internal static class Program
                     AppLog.Info("Captured launcher context for self-only protection: " + hostContext.Summary);
                 }
             }
-            AppLog.Info($"GameClear v0.5.1 starting | admin={Elevation.IsAdministrator()} | dpiScale={Theme.Scale:0.###} | pid={Environment.ProcessId} | args={string.Join(" ", args)}");
+            AppLog.Info($"GameClear v0.5.2 starting | admin={Elevation.IsAdministrator()} | dpiScale={Theme.Scale:0.###} | pid={Environment.ProcessId} | args={string.Join(" ", args)}");
             Application.Run(new MainFormV4(args, single, hostContext));
         }
         catch (Exception ex)
