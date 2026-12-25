@@ -303,10 +303,34 @@ internal sealed class MainFormV4 : Form
 
     private static string CleanUpdateNotes(string body)
     {
-        string text = (body ?? "").Replace("\r\n", "\n").Replace("**", "").Replace("`", "").Trim();
-        string[] lines = text.Split('\n').Select(line => line.StartsWith("## ", StringComparison.Ordinal) ? line[3..].Trim() : line).ToArray();
-        text = string.Join("\n", lines).Trim();
-        const int limit = 680;
+        string[] lines = (body ?? "").Replace("\r\n", "\n").Split('\n');
+        int start = -1, end = lines.Length;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string heading = lines[i].Trim();
+            if (!heading.StartsWith('#')) continue;
+            if (heading.TrimStart('#').Trim().IndexOfAny(['更', '新']) >= 0 && (heading.Contains("本次") || heading.Contains("更新内容") || heading.Contains("更新说明") || heading.Contains("更新日志") || heading.Contains("主要")))
+            { start = i + 1; break; }
+        }
+        // A release body normally starts with the product name then an update
+        // section. Never dump download hashes or publisher instructions into the prompt.
+        if (start < 0) start = 0;
+        for (int i = start; i < lines.Length; i++)
+        {
+            string trimmed = lines[i].Trim();
+            if (trimmed.StartsWith("##", StringComparison.Ordinal) || trimmed.StartsWith("下载", StringComparison.Ordinal) || trimmed.StartsWith("注意", StringComparison.Ordinal))
+            { end = i; break; }
+        }
+        var selected = new List<string>();
+        for (int i = start; i < end; i++)
+        {
+            string line = lines[i].Trim().Replace("**", "").Replace("`", "");
+            if (line.StartsWith("##", StringComparison.Ordinal)) continue;
+            if (line.Length == 0 && (selected.Count == 0 || selected[^1].Length == 0)) continue;
+            selected.Add(line);
+        }
+        string text = string.Join("\n", selected).Trim();
+        const int limit = 430;
         if (text.Length > limit) text = text[..limit].TrimEnd() + "…";
         return string.IsNullOrWhiteSpace(text) ? "新版本包含稳定性与体验改进。" : text;
     }
@@ -893,7 +917,7 @@ internal sealed class MainFormV4 : Form
         else if (_hoverSettingsNav) Theme.FillRound(g, Theme.Hex("#29494A"), sr, 13);
         DrawNavIcon(g, 5, Theme.R(sr.X + 17, sr.Y + 12, 20, 20), sActive ? Mint : Theme.Hex("#B2CBC6"));
         Theme.DrawText(g, "设置", sActive ? FNavBold : FNav, sActive ? Ink : Theme.Hex("#B2CBC6"), Theme.R(sr.X + 48, sr.Y - 0.5f, 140, sr.Height), StringAlignment.Near, StringAlignment.Center, false, false);
-        Theme.DrawText(g, "v0.6.0", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "v0.6.1", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
     }
 
     private static void DrawNavIcon(Graphics g, int kind, RectangleF r, Color c)
@@ -982,6 +1006,8 @@ internal sealed class MainFormV4 : Form
         if (_busy)
         {
             bool restoring = _busyLabel.Contains("解除");
+            if (_downloadingUpdate)
+                return ("正在更新…", "正在下载并校验新版安装包；当前程序不会关闭，完成后自动替换并重启。", _busyLabel, PrimaryVisualMode.Busy, Theme.Hex("#80B8FF"));
             return (restoring ? "正在解除…" : "正在清场…", restoring ? "停止守卫并还原系统设置，不会自动打开任何程序。" : "关闭你勾选的程序，把内存和显存留给游戏。", _busyLabel, PrimaryVisualMode.Busy, Theme.Hex("#80B8FF"));
         }
         if (_engine.State == SessionState.Active && _engine.Journal != null)
@@ -1054,7 +1080,8 @@ internal sealed class MainFormV4 : Form
         var card = Theme.R(TopRightX, TopY, TopRightW, TopH);
         Theme.FillRound(g, Card, card, 20); Theme.StrokeRound(g, CardLine, RectangleF.Inflate(card, -0.5f, -0.5f), 20, 1f);
         Theme.DrawText(g, "清场后的处理方式", FCardLabel, Muted, Theme.R(card.X + 24, card.Y + 16, 230, 24), StringAlignment.Near, StringAlignment.Center, false, false);
-        Theme.DrawText(g, CanEdit ? "二选一 · 点击即生效" : "游戏模式中 · 解除后可切换", FCardSub, CanEdit ? Subtle : Muted, Theme.R(card.Right - 214, card.Y + 17, 190, 22), StringAlignment.Far, StringAlignment.Center, false, true);
+        string lockedHint = _downloadingUpdate ? "更新进行中 · 暂不可切换" : _engine.State == SessionState.Active ? "游戏模式中 · 解除后可切换" : "当前操作中 · 请稍候";
+        Theme.DrawText(g, CanEdit ? "二选一 · 点击即生效" : lockedHint, FCardSub, CanEdit ? Subtle : Muted, Theme.R(card.Right - 230, card.Y + 17, 206, 22), StringAlignment.Far, StringAlignment.Center, false, true);
         bool sustained = _settings.GuardRespawns;
         string[] titles = ["只关一次", "持续屏蔽"];
         string[] descriptions = ["清场时关闭一次\n之后可手动重新打开\n不会被再次关闭", "自动重启会再次关闭\n最多再关 2 次\n随后熔断放行"];
@@ -1081,7 +1108,7 @@ internal sealed class MainFormV4 : Form
             Theme.DrawText(g, titles[i], FListName, selected ? Ink : Theme.Hex("#D6E7E1"), Theme.R(r.X + 40, r.Y + 10, r.Width - 48, 25), StringAlignment.Near, StringAlignment.Center, false, true);
             Theme.DrawText(g, descriptions[i], FCardSub, selected ? Theme.Hex("#BCD8D0") : Muted, Theme.R(r.X + 16, r.Y + 42, r.Width - 28, r.Height - 48), StringAlignment.Near, StringAlignment.Near, false, true);
         }
-        string footer = !CanEdit ? "仅可查看当前方式，不会在清场过程中更改"
+        string footer = !CanEdit ? (_downloadingUpdate ? "正在下载并校验更新，不会改变你的清场策略" : "当前操作进行中，暂时不能切换处理方式")
             : sustained ? "仅对普通用户程序生效 · 服务型、远程控制、AI 助手等只关一次"
             : "仍会正常清场，只是之后不再追关；之后可随时切回持续屏蔽";
         Theme.DrawText(g, footer, FTinyRegular, Subtle, Theme.R(card.X + 24, card.Y + 165, card.Width - 48, 18), StringAlignment.Near, StringAlignment.Center, false, true);
@@ -1430,7 +1457,7 @@ internal sealed class MainFormV4 : Form
         PaintSmallButton(g, SettingsDataRect, "打开数据目录", _hoverSettingsData);
         PaintSmallButton(g, SettingsUpdateRect, _checkingUpdate ? "检查中…" : _downloadingUpdate ? "正在更新…" : "检查更新", _hoverSettingsUpdate, enabled: !_checkingUpdate && !_busy && !_refreshing);
         using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 646, card.Right - 24, 646);
-        Theme.DrawText(g, "清场 GameClear  v0.6.0", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "清场 GameClear  v0.6.1", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "本地运行 · 不上传数据 · 可随时手动解除限制", FSmall, Muted, Theme.R(card.X + 36, 695, 620, 22), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "程序设置保存在当前用户的本地应用数据目录", FSmall, Subtle, Theme.R(card.Right - 390, 680, 354, 24), StringAlignment.Far, StringAlignment.Center, false, true);
     }

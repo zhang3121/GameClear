@@ -11,9 +11,9 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
-    <Version>0.6.0</Version>
-    <FileVersion>0.6.0.0</FileVersion>
-    <InformationalVersion>0.6.0 - verified remote updates from GitHub Releases</InformationalVersion>
+    <Version>0.6.1</Version>
+    <FileVersion>0.6.1.0</FileVersion>
+    <InformationalVersion>0.6.1 - concise update notes and verified remote updates</InformationalVersion>
     <Product>清场 GameClear</Product>
     <AssemblyTitle>清场 GameClear</AssemblyTitle>
     <Description>为游戏腾出内存与显存的一键游戏会话工具</Description>
