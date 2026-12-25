@@ -40,6 +40,10 @@ public sealed class ProgramInfo
     public string RelaunchPath { get; set; } = "";
     public bool Selected { get; set; }
     public bool Locked { get; set; }
+    /// <summary>Default-disabled, but unlockable when the user explicitly enables Advanced Mode.</summary>
+    public bool RequiresAdvanced { get; set; }
+    /// <summary>Core OS/security/self protection that Advanced Mode never unlocks.</summary>
+    public bool AlwaysLocked { get; set; }
     public string LockReason { get; set; } = "";
     public long WorkingSetBytes { get; set; }
     public long PrivateBytes { get; set; }
@@ -66,6 +70,10 @@ public sealed class AppSettings
     public int? SchemaVersion { get; set; }
     public HashSet<string> DisabledAutoIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> EnabledOptionalIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Default off. Only an explicit opt-in makes advanced-unlockable rows selectable.</summary>
+    public bool AdvancedMode { get; set; }
+    /// <summary>Selections made only while Advanced Mode is on; cleared when it is turned off.</summary>
+    public HashSet<string> AdvancedSelectedIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool GuardRespawns { get; set; } = true;
     public string AcknowledgedSignature { get; set; } = "";
     public bool MinimizeToTrayHintShown { get; set; }

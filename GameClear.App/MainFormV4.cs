@@ -39,6 +39,7 @@ internal sealed class MainFormV4 : Form
     }
     private RectangleF ViewAllRect => Theme.R(MainX + SummaryW - 128, BottomY + 15, 104, 30);
     private RectangleF RefreshRect => Theme.R(MainRight - 122, 98, 98, 34);
+    private RectangleF SelectAllRect => Theme.R(MainRight - 250, 98, 118, 34);
     private RectangleF HistoryLogsRect => Theme.R(MainRight - 334, 108, 146, 38);
     private RectangleF HistoryDataRect => Theme.R(MainRight - 176, 108, 150, 38);
     private RectangleF SettingsLogsRect => Theme.R(MainX + 36, 572, 170, 42);
@@ -89,7 +90,7 @@ internal sealed class MainFormV4 : Form
     private int _programScroll, _hoverNav = -1, _hoverRow = -1, _hoverGuardOption = -1;
     private bool _dragging;
     private Point _dragStartCursor, _dragStartLocation;
-    private bool _hoverClose, _hoverMin, _hoverAction, _hoverViewAll, _hoverSettingsNav, _hoverRefresh;
+    private bool _hoverClose, _hoverMin, _hoverAction, _hoverViewAll, _hoverSettingsNav, _hoverRefresh, _hoverSelectAll, _hoverSettingsAdvanced;
     private bool _hoverMax;
     private bool _hoverHistoryLogs, _hoverHistoryData, _hoverSettingsLogs, _hoverSettingsData, _hoverSettingsGuard;
     private bool _hoverSettingsUpdate, _checkingUpdate, _downloadingUpdate;
@@ -273,10 +274,41 @@ internal sealed class MainFormV4 : Form
     {
         if (!CanEdit || p.Locked) return;
         p.Selected = !p.Selected;
-        if (p.Selected) _settings.EnabledOptionalIds.Add(p.Id); else _settings.EnabledOptionalIds.Remove(p.Id);
+        var selectedIds = p.RequiresAdvanced ? _settings.AdvancedSelectedIds : _settings.EnabledOptionalIds;
+        if (p.Selected) selectedIds.Add(p.Id); else selectedIds.Remove(p.Id);
         SettingsStore.Save(_settings);
         _justRestored = false; _notice = ""; _noticeIsError = false; _refreshFeedback = "";
         AppLog.Info($"Selection changed: {p.Id} selected={p.Selected}");
+        Invalidate();
+    }
+
+    private void ToggleSelectAllPrograms()
+    {
+        if (!CanEdit) return;
+        var candidates = _scan.Programs.Where(p => !p.Locked).ToList();
+        if (candidates.Count == 0) return;
+        bool allSelected = candidates.All(p => p.Selected);
+        foreach (var p in candidates)
+        {
+            p.Selected = !allSelected;
+            var selectedIds = p.RequiresAdvanced ? _settings.AdvancedSelectedIds : _settings.EnabledOptionalIds;
+            if (p.Selected) selectedIds.Add(p.Id); else selectedIds.Remove(p.Id);
+        }
+        SettingsStore.Save(_settings);
+        _justRestored = false; _notice = ""; _noticeIsError = false; _refreshFeedback = "";
+        AppLog.Info(allSelected ? "Selection cleared for all selectable programs" : $"Selected all selectable programs: {candidates.Count}");
+        Invalidate();
+    }
+
+    private void SetAdvancedMode(bool enabled)
+    {
+        if (!CanEdit || _settings.AdvancedMode == enabled) return;
+        _settings.AdvancedMode = enabled;
+        if (!enabled) _settings.AdvancedSelectedIds.Clear();
+        SettingsStore.Save(_settings);
+        AppLog.Info("AdvancedMode = " + enabled + (enabled ? "; default-disabled OEM/optional rows are now selectable, permanent core remains locked" : "; advanced selections cleared"));
+        Rescan(false);
+        UpdateTray();
         Invalidate();
     }
 
@@ -511,9 +543,12 @@ internal sealed class MainFormV4 : Form
             string lines = string.Join("\n", selected.Select(p =>
             {
                 long footprint = p.PrivateBytes > 0 ? p.PrivateBytes : p.WorkingSetBytes;
-                return $"  ·  {p.DisplayName}    {Format.Bytes(footprint)}{(p.Guard ? "" : "    [只关一次]")}";
+                return $"  ·  {p.DisplayName}    {Format.Bytes(footprint)}{(p.RequiresAdvanced ? "    [高级模式]" : "")}{(p.Guard ? "" : "    [只关一次]")}";
             }));
-            string message = $"本次将强制关闭以下 {selected.Count} 个程序（数字为私有提交内存）：\n\n{lines}\n\n未保存的标签页、文档、聊天或模拟器进度可能丢失。标为“只关一次”的服务/覆盖层类程序如果自动重启，不会被反复结束。解除限制只会停止守卫并还原系统设置，不会自动打开任何被关闭的程序；需要时请由你手动启动。";
+            string advancedWarning = selected.Any(p => p.RequiresAdvanced)
+                ? "\n\n高级模式提醒：清单中包含你主动解禁的 OEM/硬件辅助或可选系统组件。关闭它们可能暂时失去对应硬件控制、音频增强、打印或组件功能；解除限制后请按需手动重新打开。系统内核、桌面外壳、Defender 与清场自身仍不会成为目标。"
+                : "";
+            string message = $"本次将强制关闭以下 {selected.Count} 个程序（数字为私有提交内存）：\n\n{lines}\n\n未保存的标签页、文档、聊天或模拟器进度可能丢失。标为“只关一次”的服务/覆盖层类程序如果自动重启，不会被反复结束。解除限制只会停止守卫并还原系统设置，不会自动打开任何被关闭的程序；需要时请由你手动启动。{advancedWarning}";
             using var dialog = new DarkDialog("开始前，请确认本次清场", message, "开始清场", "取消");
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
             _settings.AcknowledgedSignature = signature;
@@ -757,22 +792,24 @@ internal sealed class MainFormV4 : Form
         }
         bool hv = _page == Page.Dashboard && Hit(ViewAllRect, x, y);
         bool hr = _page == Page.Programs && Hit(RefreshRect, x, y) && !_busy && !_refreshing;
+        bool hslAll = _page == Page.Programs && Hit(SelectAllRect, x, y) && !_busy && !_refreshing;
         bool hhl = _page == Page.History && Hit(HistoryLogsRect, x, y), hhd = _page == Page.History && Hit(HistoryDataRect, x, y);
         bool hsl = _page == Page.Settings && Hit(SettingsLogsRect, x, y), hsd = _page == Page.Settings && Hit(SettingsDataRect, x, y), hsg = _page == Page.Settings && Hit(SettingsGuardRow(), x, y) && CanEdit;
+        bool hadv = _page == Page.Settings && Hit(SettingsAdvancedRow(), x, y) && CanEdit;
         bool hup = _page == Page.Settings && Hit(SettingsUpdateRect, x, y) && !_checkingUpdate && !_busy && !_refreshing;
         int hrw = _refreshing ? -1 : ProgramIndexAt(x, y);
         if (hrw >= 0 && _scan.Programs[hrw].Locked) hrw = -1;
-        bool changed = nav != _hoverNav || hc != _hoverClose || hm != _hoverMin || hx != _hoverMax || hs != _hoverSettingsNav || ha != _hoverAction || hgo != _hoverGuardOption || hv != _hoverViewAll || hr != _hoverRefresh || hhl != _hoverHistoryLogs || hhd != _hoverHistoryData || hsl != _hoverSettingsLogs || hsd != _hoverSettingsData || hsg != _hoverSettingsGuard || hup != _hoverSettingsUpdate || hrw != _hoverRow;
-        _hoverNav = nav; _hoverClose = hc; _hoverMin = hm; _hoverMax = hx; _hoverSettingsNav = hs; _hoverAction = ha; _hoverGuardOption = hgo; _hoverViewAll = hv; _hoverRefresh = hr; _hoverHistoryLogs = hhl; _hoverHistoryData = hhd; _hoverSettingsLogs = hsl; _hoverSettingsData = hsd; _hoverSettingsGuard = hsg; _hoverSettingsUpdate = hup; _hoverRow = hrw;
-        Cursor = (nav >= 0 || hc || hm || hx || hs || ha || hgo >= 0 || hv || hr || hhl || hhd || hsl || hsd || hsg || hup || hrw >= 0) ? Cursors.Hand : Cursors.Default;
+        bool changed = nav != _hoverNav || hc != _hoverClose || hm != _hoverMin || hx != _hoverMax || hs != _hoverSettingsNav || ha != _hoverAction || hgo != _hoverGuardOption || hv != _hoverViewAll || hr != _hoverRefresh || hslAll != _hoverSelectAll || hhl != _hoverHistoryLogs || hhd != _hoverHistoryData || hsl != _hoverSettingsLogs || hsd != _hoverSettingsData || hsg != _hoverSettingsGuard || hadv != _hoverSettingsAdvanced || hup != _hoverSettingsUpdate || hrw != _hoverRow;
+        _hoverNav = nav; _hoverClose = hc; _hoverMin = hm; _hoverMax = hx; _hoverSettingsNav = hs; _hoverAction = ha; _hoverGuardOption = hgo; _hoverViewAll = hv; _hoverRefresh = hr; _hoverSelectAll = hslAll; _hoverHistoryLogs = hhl; _hoverHistoryData = hhd; _hoverSettingsLogs = hsl; _hoverSettingsData = hsd; _hoverSettingsGuard = hsg; _hoverSettingsAdvanced = hadv; _hoverSettingsUpdate = hup; _hoverRow = hrw;
+        Cursor = (nav >= 0 || hc || hm || hx || hs || ha || hgo >= 0 || hv || hr || hslAll || hhl || hhd || hsl || hsd || hsg || hadv || hup || hrw >= 0) ? Cursors.Hand : Cursors.Default;
         if (changed) Invalidate();
         base.OnMouseMove(e);
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
-        _hoverNav = -1; _hoverRow = -1; _hoverGuardOption = -1; _hoverClose = _hoverMin = _hoverMax = _hoverAction = _hoverViewAll = _hoverSettingsNav = _hoverRefresh = false;
-        _hoverHistoryLogs = _hoverHistoryData = _hoverSettingsLogs = _hoverSettingsData = _hoverSettingsGuard = _hoverSettingsUpdate = false;
+        _hoverNav = -1; _hoverRow = -1; _hoverGuardOption = -1; _hoverClose = _hoverMin = _hoverMax = _hoverAction = _hoverViewAll = _hoverSettingsNav = _hoverRefresh = _hoverSelectAll = false;
+        _hoverHistoryLogs = _hoverHistoryData = _hoverSettingsLogs = _hoverSettingsData = _hoverSettingsGuard = _hoverSettingsAdvanced = _hoverSettingsUpdate = false;
         Invalidate(); base.OnMouseLeave(e);
     }
 
@@ -796,6 +833,7 @@ internal sealed class MainFormV4 : Form
             else if (_page == Page.Programs)
             {
                 if (Hit(RefreshRect, x, y)) { _ = ManualRefreshAsync(); return; }
+                if (Hit(SelectAllRect, x, y) && !_busy && !_refreshing) { ToggleSelectAllPrograms(); return; }
                 int row = ProgramIndexAt(x, y);
                 if (row >= 0) { ToggleProgram(_scan.Programs[row]); return; }
             }
@@ -807,6 +845,7 @@ internal sealed class MainFormV4 : Form
             else if (_page == Page.Settings)
             {
                 if (Hit(SettingsGuardRow(), x, y)) { ToggleGuard(); return; }
+                if (Hit(SettingsAdvancedRow(), x, y)) { SetAdvancedMode(!_settings.AdvancedMode); return; }
                 if (Hit(SettingsLogsRect, x, y)) { OpenLogs(); return; }
                 if (Hit(SettingsDataRect, x, y)) { OpenData(); return; }
                 if (Hit(SettingsUpdateRect, x, y) && !_checkingUpdate && !_busy && !_refreshing) { _ = CheckForUpdatesAsync(true); return; }
@@ -836,6 +875,7 @@ internal sealed class MainFormV4 : Form
     }
 
     private RectangleF SettingsGuardRow() => Theme.R(MainX + 22, 184, MainW - 44, 76);
+    private RectangleF SettingsAdvancedRow() => Theme.R(MainX + 22, 268, MainW - 44, 66);
 
     protected override void OnMouseWheel(MouseEventArgs e)
     {
@@ -904,7 +944,7 @@ internal sealed class MainFormV4 : Form
         else if (_hoverSettingsNav) Theme.FillRound(g, Theme.Hex("#29494A"), sr, 13);
         DrawNavIcon(g, 4, Theme.R(sr.X + 17, sr.Y + 12, 20, 20), sActive ? Mint : Theme.Hex("#B2CBC6"));
         Theme.DrawText(g, "设置", sActive ? FNavBold : FNav, sActive ? Ink : Theme.Hex("#B2CBC6"), Theme.R(sr.X + 48, sr.Y - 0.5f, 140, sr.Height), StringAlignment.Near, StringAlignment.Center, false, false);
-        Theme.DrawText(g, "v0.6.5", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "v0.7.0", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
     }
 
     private static void DrawNavIcon(Graphics g, int kind, RectangleF r, Color c)
@@ -1220,6 +1260,8 @@ internal sealed class MainFormV4 : Form
         if (_engine.State == SessionState.Restoring || _busy) return (p.Selected ? "处理中" : "保留", p.Selected ? Orange : Subtle);
         if (_engine.PendingRecovery != null) return (p.Selected ? "待恢复" : "保留", p.Selected ? Orange : Subtle);
         if (_justRestored && _restoredIds.Contains(p.Id)) return ("已解除", Mint);
+        if (p.RequiresAdvanced && !p.Locked)
+            return p.Selected ? ("将清场 · 高级", Orange) : ("已解禁 · 保留", Theme.Hex("#C49A62"));
         return (p.Selected ? "将清场" : "保留", p.Selected ? Mint : Subtle);
     }
 
@@ -1229,7 +1271,8 @@ internal sealed class MainFormV4 : Form
         Theme.FillRound(g, Card, card, 20); Theme.StrokeRound(g, CardLine, RectangleF.Inflate(card, -0.5f, -0.5f), 20, 1f);
         int selected = _scan.Programs.Count(p => p.Selected);
         int selectableCount = _scan.Programs.Count(p => !p.Locked);
-        int lockedCount = _scan.Programs.Count(p => p.Locked);
+        int advancedLockedCount = _scan.Programs.Count(p => p.Locked && p.RequiresAdvanced);
+        int alwaysLockedCount = _scan.Programs.Count(p => p.Locked && p.AlwaysLocked);
         if (_refreshing)
         {
             Theme.DrawText(g, "正在扫描所有运行中的程序…", Theme.F(21, FontStyle.Bold), Mint, Theme.R(card.X + 24, card.Y + 12, 360, 32), StringAlignment.Near, StringAlignment.Center, false, false);
@@ -1238,14 +1281,21 @@ internal sealed class MainFormV4 : Form
         else
         {
             Theme.DrawText(g, $"已选 {selected} 个程序", Theme.F(21, FontStyle.Bold), Ink, Theme.R(card.X + 24, card.Y + 12, 260, 32), StringAlignment.Near, StringAlignment.Center, false, false);
-            Theme.DrawText(g, $"运行中 {_scan.Programs.Count} 个程序 · {selectableCount} 个可手动勾选 · {lockedCount} 个驱动/系统/OEM 保护项已锁定 · 勾选自动保存", FCardSub, Muted, Theme.R(card.X + 24, card.Y + 43, card.Width - 174, 20), StringAlignment.Near, StringAlignment.Center, false, true);
+            string summary = $"运行中 {_scan.Programs.Count} 个 · 可选择 {selectableCount} 个";
+            if (_settings.AdvancedMode) summary += "（高级模式已开启）";
+            else if (advancedLockedCount > 0) summary += $" · 默认禁用 {advancedLockedCount} 个（可在设置中解禁）";
+            summary += $" · 核心永久保护 {alwaysLockedCount} 个 · 勾选自动保存";
+            Theme.DrawText(g, summary, FCardSub, _settings.AdvancedMode ? Orange : Muted, Theme.R(card.X + 24, card.Y + 43, card.Width - 174, 20), StringAlignment.Near, StringAlignment.Center, false, true);
         }
+        var selectable = _scan.Programs.Where(p => !p.Locked).ToList();
+        bool allSelected = selectable.Count > 0 && selectable.All(p => p.Selected);
+        PaintSmallButton(g, SelectAllRect, allSelected ? "取消全选" : "全选", _hoverSelectAll, enabled: !_busy && !_refreshing && selectable.Count > 0);
         PaintSmallButton(g, RefreshRect, _refreshing ? "扫描中" : (_busy ? "处理中" : "刷新扫描"), _hoverRefresh, enabled: !_busy && !_refreshing, spinnerAngle: _refreshing ? _spinAngle : -1);
         if (!_refreshing && !string.IsNullOrEmpty(_refreshFeedback))
         {
             Color fb = _refreshFeedbackError ? Orange : Mint;
-            float pillW = 380f;
-            var pill = Theme.R(RefreshRect.X - 12 - pillW, card.Y + 13, pillW, 30);
+            float pillW = 360f;
+            var pill = Theme.R(SelectAllRect.X - 10 - pillW, card.Y + 13, pillW, 30);
             Theme.FillRound(g, A(fb, 22), pill, 15);
             Theme.StrokeRound(g, A(fb, 72), RectangleF.Inflate(pill, -0.5f, -0.5f), 15, 1f);
             Theme.DrawText(g, _refreshFeedback, FCardSub, fb, Theme.R(pill.X + 10, pill.Y - 0.5f, pill.Width - 20, pill.Height), StringAlignment.Center, StringAlignment.Center, false, true);
@@ -1265,7 +1315,8 @@ internal sealed class MainFormV4 : Form
             float rx = MainX + 18, ry = rowsTop + k * 52, rw = MainW - 36, rh = 48;
             float memRight = rx + rw * 0.58f, memLeft = memRight - 110, catX = rx + rw * 0.618f, statusLeft = rx + rw - 180, nameW = Math.Max(110, memLeft - (rx + 88) - 8);
             bool hov = idx == _hoverRow && CanEdit && !p.Locked;
-            Theme.FillRound(g, p.Locked ? Theme.Hex("#152829") : hov ? RowHover : RowBg, Theme.R(rx, ry, rw, rh), 13);
+            Color rowBg = p.Locked ? Theme.Hex("#152829") : p.RequiresAdvanced ? (hov ? Theme.Hex("#3B3428") : Theme.Hex("#282D27")) : hov ? RowHover : RowBg;
+            Theme.FillRound(g, rowBg, Theme.R(rx, ry, rw, rh), 13);
             Color ac; try { ac = Theme.Hex(string.IsNullOrWhiteSpace(p.Accent) ? "#52E4B8" : p.Accent); } catch { ac = Mint; }
             var cb = Theme.R(rx + 15, ry + 15, 18, 18);
             if (p.Locked)
@@ -1279,23 +1330,24 @@ internal sealed class MainFormV4 : Form
             }
             else if (p.Selected)
             {
-                Theme.FillRound(g, CanEdit ? Mint : A(Mint, 150), cb, 5);
+                Color selectedFill = p.RequiresAdvanced ? Orange : Mint;
+                Theme.FillRound(g, CanEdit ? selectedFill : A(selectedFill, 150), cb, 5);
                 using var tick = new Pen(Theme.Hex("#06251E"), 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
                 g.DrawLines(tick, new[] { new PointF(rx + 19.2f, ry + 24.1f), new PointF(rx + 22.8f, ry + 27.6f), new PointF(rx + 28.4f, ry + 20.8f) });
             }
-            else Theme.StrokeRound(g, hov ? Theme.Hex("#7FA9A0") : Theme.Hex("#496963"), cb, 5, 1.3f);
+            else Theme.StrokeRound(g, p.RequiresAdvanced ? (hov ? Orange : Theme.Hex("#A78458")) : hov ? Theme.Hex("#7FA9A0") : Theme.Hex("#496963"), cb, 5, 1.3f);
             Theme.FillRound(g, A(ac, p.Locked ? 20 : 31), Theme.R(rx + 46, ry + 9, 30, 30), 10);
             Theme.DrawText(g, p.Glyph, FRowBold, p.Locked ? Subtle : ac, Theme.R(rx + 46, ry + 8.5f, 30, 30), StringAlignment.Center, StringAlignment.Center, false, false);
             Theme.DrawText(g, p.DisplayName, FListName, p.Locked ? Muted : Ink, Theme.R(rx + 88, ry + 5.5f, nameW, 20), StringAlignment.Near, StringAlignment.Center, false, true);
-            string detail = p.Locked && !string.IsNullOrEmpty(p.LockReason) ? p.LockReason : p.Detail;
-            Theme.DrawText(g, detail, FListSmall, Subtle, Theme.R(rx + 88, ry + 24, nameW, 17), StringAlignment.Near, StringAlignment.Center, false, true);
+            string detail = !string.IsNullOrEmpty(p.LockReason) ? p.LockReason : p.Detail;
+            Theme.DrawText(g, detail, FListSmall, p.RequiresAdvanced && !p.Locked ? Theme.Hex("#E0B679") : Subtle, Theme.R(rx + 88, ry + 24, nameW, 17), StringAlignment.Near, StringAlignment.Center, false, true);
             long shown = p.PrivateBytes > 0 ? p.PrivateBytes : p.WorkingSetBytes;
             Theme.DrawText(g, Format.Bytes(shown), FRegular, p.Locked ? Subtle : Theme.Hex("#D4E6E0"), Theme.R(memLeft, ry, 110, rh), StringAlignment.Far, StringAlignment.Center, false, false);
             var catSize = g.MeasureString(p.Category, FListSmall, 200, StringFormat.GenericTypographic);
             float catMax = Math.Max(70, statusLeft - catX - 12);
             float pillW = Math.Min(catMax, Math.Max(52, catSize.Width + 18));
-            Theme.FillRound(g, p.Locked ? Theme.Hex("#1A3031") : Theme.Hex("#223C3D"), Theme.R(catX, ry + 13.5f, pillW, 21), 8);
-            Theme.DrawText(g, p.Category, FListSmall, p.Locked ? Subtle : Theme.Hex("#A9CEC6"), Theme.R(catX, ry + 13.0f, pillW, 21), StringAlignment.Center, StringAlignment.Center, false, true);
+            Theme.FillRound(g, p.RequiresAdvanced && !p.Locked ? Theme.Hex("#463A29") : p.Locked ? Theme.Hex("#1A3031") : Theme.Hex("#223C3D"), Theme.R(catX, ry + 13.5f, pillW, 21), 8);
+            Theme.DrawText(g, p.Category, FListSmall, p.RequiresAdvanced && !p.Locked ? Theme.Hex("#FFD08A") : p.Locked ? Subtle : Theme.Hex("#A9CEC6"), Theme.R(catX, ry + 13.0f, pillW, 21), StringAlignment.Center, StringAlignment.Center, false, true);
             var st = ProgramStatus(p);
             Theme.DrawText(g, st.text, FRowBold, st.color, Theme.R(statusLeft, ry, 162, rh), StringAlignment.Far, StringAlignment.Center, false, true);
         }
@@ -1385,8 +1437,8 @@ internal sealed class MainFormV4 : Form
     private void PaintRules(Graphics g)
     {
         float w = (MainW - 16) / 2f, h = 320f, gap = 16f;
-        PaintRuleCard(g, MainX, TopY, w, h, "手动选择 · 全部可见", Mint, "扫描会列出当前运行的全部程序（同一程序的多个进程合并显示）。未锁定的普通程序默认不勾选，点击行即可选择是否清场，勾选状态会自动保存。\n\n浏览器、聊天、影音、网盘、动态壁纸、模拟器、AI/工作助手等都由你按需选择。");
-        PaintRuleCard(g, MainX + w + gap, TopY, w, h, "锁定保护 · 仅系统必需", Theme.Hex("#56B8FF"), "仅 Windows 核心与外壳、内核/系统服务、驱动与硬件辅助、OEM 硬件控制、Defender 等运行必需项显示为带锁行，不能勾选。\n\n游戏、反作弊、AI 助手、远程控制、模拟器和工作软件都是普通可选程序。GameClear 自身始终排除在目标之外。");
+        PaintRuleCard(g, MainX, TopY, w, h, "手动选择 · 全部可见", Mint, "扫描会列出当前运行的全部程序（同一程序的多个进程合并显示）。未锁定的普通程序默认不勾选，点击行即可切换，勾选状态自动保存。\n\n清单右上角可一键「全选」全部当前可选项，再点一次「取消全选」；不会选中任何仍被锁定的项目。");
+        PaintRuleCard(g, MainX + w + gap, TopY, w, h, "锁定保护 · 高级模式可选", Theme.Hex("#56B8FF"), "默认禁用：OEM/硬件辅助、可选 Windows 组件、商店组件等。可在设置开启高级模式后手动解禁为橙色可选行；开启本身不会自动勾选，关闭高级模式会清空这些选择。\n\n永久保护：Windows 内核、桌面外壳、核心服务、Defender 与 GameClear 自身，高级模式也不能解除。");
         PaintRuleCard(g, MainX, TopY + h + gap, w, VH - 32 - (TopY + h + gap), "清场后处理 · 点选切换", Orange, "仪表盘可选「只关一次」：清场后不追关，允许你手动重开；或「持续屏蔽」：普通用户程序若异常自动重启，最多再关闭 2 次，随后标记为“自动重启 · 已放行”。\n\n服务型、覆盖层、远程控制、AI 助手及模拟器等始终只尝试关闭一次。");
         PaintRuleCard(g, MainX + w + gap, TopY + h + gap, w, VH - 32 - (TopY + h + gap), "解除限制 · 只恢复系统", Purple, "解除只会停止守卫、还原原来的电源方案与游戏模式。\n\n不会自动打开任何被关闭的程序，是否重新打开、什么时候打开完全由你决定。\n\n强制结束不会恢复未保存内容。");
     }
@@ -1416,28 +1468,40 @@ internal sealed class MainFormV4 : Form
         float kx = on ? sw.X + 29 : sw.X + 3;
         using (var kb = new SolidBrush(on ? Theme.Hex("#06251E") : Theme.Hex("#C6D9D4"))) g.FillEllipse(kb, kx, sw.Y + 4, 22, 22);
         Theme.DrawText(g, on ? "已开启" : "已关闭", FCardSub, on ? Mint : Muted, Theme.R(gr.Right - 170, gr.Y + 6, 68, 20), StringAlignment.Far, StringAlignment.Center, false, false);
-        using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 280, card.Right - 24, 280);
-        Theme.DrawText(g, "窗口与快捷键", Theme.F(18, FontStyle.Bold), Ink, Theme.R(card.X + 36, 300, 300, 30), StringAlignment.Near, StringAlignment.Center, false, false);
+        // Advanced Mode: explicit opt-in to unlock default-disabled OEM/optional rows.
+        var ar = SettingsAdvancedRow();
+        bool advOn = _settings.AdvancedMode;
+        Theme.FillRound(g, _hoverSettingsAdvanced && CanEdit ? Theme.Hex("#3A3328") : RowBg, ar, 15);
+        if (advOn) Theme.StrokeRound(g, A(Orange, 95), RectangleF.Inflate(ar, -0.5f, -0.5f), 15, 1f);
+        Theme.DrawText(g, "高级模式 · 解禁默认禁用项", Theme.F(17, FontStyle.Bold), advOn ? Theme.Hex("#FFD08A") : Ink, Theme.R(ar.X + 22, ar.Y + 9, 430, 26), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, advOn ? "已解禁 OEM/硬件辅助与可选组件；内核、桌面外壳、Defender 仍永久保护。" : "默认关闭。开启后可手动勾选默认禁用项，不会自动选中任何程序。", FSmall, advOn ? Theme.Hex("#DDBD8C") : Muted, Theme.R(ar.X + 22, ar.Y + 35, 610, 21), StringAlignment.Near, StringAlignment.Center, false, true);
+        var asw = Theme.R(ar.Right - 92, ar.Y + 18, 56, 30);
+        Theme.FillRound(g, advOn ? (CanEdit ? Orange : A(Orange, 145)) : Theme.Hex("#365252"), asw, 15);
+        float akx = advOn ? asw.X + 29 : asw.X + 3;
+        using (var akb = new SolidBrush(advOn ? Theme.Hex("#2B1A08") : Theme.Hex("#C6D9D4"))) g.FillEllipse(akb, akx, asw.Y + 4, 22, 22);
+        Theme.DrawText(g, advOn ? "已开启" : "已关闭", FCardSub, advOn ? Orange : Muted, Theme.R(ar.Right - 170, ar.Y + 2, 68, 20), StringAlignment.Far, StringAlignment.Center, false, false);
+        using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 350, card.Right - 24, 350);
+        Theme.DrawText(g, "窗口与快捷键", Theme.F(18, FontStyle.Bold), Ink, Theme.R(card.X + 36, 360, 300, 30), StringAlignment.Near, StringAlignment.Center, false, false);
         (string, string)[] rows =
         [
             ("再次启动", "唤起当前已运行的清场窗口（单控制器）"),
             ("最小化按钮", "正常进入任务栏；托盘图标继续常驻可找回"),
             ("全局热键", _hotkeyOk ? "Ctrl + Alt + G　随时清场 / 解除限制" : "未注册 · 可使用托盘图标或再次启动找回")
         ];
-        float ry = 344;
+        float ry = 404;
         foreach (var row in rows)
         {
             Theme.DrawText(g, row.Item1, FRegular, Muted, Theme.R(card.X + 38, ry, 140, 30), StringAlignment.Near, StringAlignment.Center, false, false);
             Theme.DrawText(g, row.Item2, FRegular, Theme.Hex("#D7E8E2"), Theme.R(card.X + 178, ry, card.Width - 216, 30), StringAlignment.Far, StringAlignment.Center, false, true);
             ry += 34;
         }
-        using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 482, card.Right - 24, 482);
-        Theme.DrawText(g, "数据、更新与诊断", Theme.F(18, FontStyle.Bold), Ink, Theme.R(card.X + 36, 498, 360, 30), StringAlignment.Near, StringAlignment.Center, false, false);
+        using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 518, card.Right - 24, 518);
+        Theme.DrawText(g, "数据、更新与诊断", Theme.F(18, FontStyle.Bold), Ink, Theme.R(card.X + 36, 526, 360, 30), StringAlignment.Near, StringAlignment.Center, false, false);
         PaintSmallButton(g, SettingsLogsRect, "打开日志文件夹", _hoverSettingsLogs);
         PaintSmallButton(g, SettingsDataRect, "打开数据目录", _hoverSettingsData);
         PaintSmallButton(g, SettingsUpdateRect, _checkingUpdate ? "检查中…" : _downloadingUpdate ? "正在更新…" : "检查更新", _hoverSettingsUpdate, enabled: !_checkingUpdate && !_busy && !_refreshing);
         using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 646, card.Right - 24, 646);
-        Theme.DrawText(g, "清场 GameClear  v0.6.5", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "清场 GameClear  v0.7.0", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "本地运行 · 不上传数据 · 可随时手动解除限制", FSmall, Muted, Theme.R(card.X + 36, 695, 620, 22), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "程序设置保存在当前用户的本地应用数据目录", FSmall, Subtle, Theme.R(card.Right - 390, 680, 354, 24), StringAlignment.Far, StringAlignment.Center, false, true);
     }

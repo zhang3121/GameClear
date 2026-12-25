@@ -11,9 +11,9 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
-    <Version>0.6.5</Version>
-    <FileVersion>0.6.5.0</FileVersion>
-    <InformationalVersion>0.6.5 - remove misleading notification entry</InformationalVersion>
+    <Version>0.7.0</Version>
+    <FileVersion>0.7.0.0</FileVersion>
+    <InformationalVersion>0.7.0 - select all and opt-in Advanced Mode</InformationalVersion>
     <Product>清场 GameClear</Product>
     <AssemblyTitle>清场 GameClear</AssemblyTitle>
     <Description>为游戏腾出内存与显存的一键游戏会话工具</Description>

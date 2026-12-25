@@ -324,17 +324,21 @@ public sealed class SessionEngine : IDisposable
 
     private (List<int> Pids, long FreedWorkingSet) TerminateNames(IEnumerable<string> names)
     {
-        // The only inviolable identity is GameClear itself (any running instance).
-        // Launcher ancestors such as DeepSeek/remote tools are ordinary apps and
-        // may be selected by the user; they are never treated as "self".
+        // Inviolable identities: GameClear itself plus the permanent Windows core /
+        // Defender safety floor. Advanced Mode may unlock OEM/driver helpers, but
+        // never these. Launcher ancestors remain ordinary selectable apps.
         var protectedPids = new HashSet<int> { Environment.ProcessId };
         string selfName = ProcessScanner.Normalize(Process.GetCurrentProcess().ProcessName);
         foreach (var proc in Process.GetProcesses())
         {
             try
             {
-                if (proc.Id > 4 && string.Equals(ProcessScanner.Normalize(proc.ProcessName), selfName, StringComparison.OrdinalIgnoreCase))
-                    protectedPids.Add(proc.Id);
+                if (proc.Id > 4)
+                {
+                    string name = ProcessScanner.Normalize(proc.ProcessName);
+                    if (string.Equals(name, selfName, StringComparison.OrdinalIgnoreCase) || ProcessScanner.IsAlwaysLockedName(name))
+                        protectedPids.Add(proc.Id);
+                }
             }
             catch { }
             finally { proc.Dispose(); }

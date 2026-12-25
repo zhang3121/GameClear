@@ -25,7 +25,10 @@ internal static class Program
             var scan = ProcessScanner.Scan(SettingsStore.Load(), inherited);
             Console.WriteLine($"Selected {scan.SelectedCount} / {scan.Programs.Count} | working set {Format.Bytes(scan.SelectedMemory)} | total processes {scan.TotalProcessCount}");
             foreach (var p in scan.Programs)
-                Console.WriteLine($"{(p.Selected ? "AUTO " : "     ")} {p.DisplayName,-40} {Format.Bytes(p.WorkingSetBytes),9} {p.ProcessCount,3} proc  {p.Category,-10} {(p.IsKnown ? "" : "[" + p.ProcessName + "]")}");
+            {
+                string mode = p.Locked ? (p.AlwaysLocked ? "[永久锁定]" : "[高级可解锁]") : p.RequiresAdvanced ? "[高级已解禁]" : "";
+                Console.WriteLine($"{(p.Selected ? "AUTO " : "     ")} {p.DisplayName,-40} {Format.Bytes(p.WorkingSetBytes),9} {p.ProcessCount,3} proc  {p.Category,-10} {mode} {(p.IsKnown ? "" : "[" + p.ProcessName + "]")}");
+            }
             return 0;
         }
         string dataDir = Path.Combine(Path.GetTempPath(), "GameClear-SelfTest-" + Guid.NewGuid().ToString("N")[..8]);
@@ -46,6 +49,7 @@ internal static class Program
             TestPowerSnapshotReadOnly();
             TestHostContextAndCatalog();
             TestRemoteUpdateService();
+            TestAdvancedModeSafety();
             TestStartGuardRestore(dummy);
             TestGuardCircuitBreaker(dummy);
             TestOneShotGuardDisabled(dummy);
@@ -122,6 +126,46 @@ internal static class Program
             catch (InvalidDataException) { rejected = true; }
             Check(rejected && !File.Exists(badPath) && !File.Exists(badPath + ".part"), "tampered payload is rejected and partial files are removed");
         }
+    }
+
+    private static void TestAdvancedModeSafety()
+    {
+        Console.WriteLine();
+        Console.WriteLine("[Advanced] Default-disabled rows unlock only by explicit opt-in; permanent floor stays locked");
+        var ctx = HostProtectionContext.CaptureCurrent();
+        var normal = new AppSettings { SchemaVersion = SettingsStore.CurrentSchemaVersion };
+        var normalScan = ProcessScanner.Scan(normal, ctx);
+        var candidates = normalScan.Programs.Where(p => p.RequiresAdvanced && p.Locked && p.LockReason.Contains("默认禁用")).ToList();
+        Check(candidates.Count > 0, "default-disabled OEM/hardware/optional rows are present and locked by default");
+        Check(candidates.Any(p => ProcessScanner.IsAdvancedUnlockableName(p.ProcessName)), "advanced candidates come from the advanced tier, not the permanent core tier");
+        Check(ProcessScanner.IsAlwaysLockedName("svchost") && ProcessScanner.IsAlwaysLockedName("lsass") && ProcessScanner.IsAlwaysLockedName("msmpeng") && ProcessScanner.IsAlwaysLockedName("csrss"), "kernel/service/security core names are permanently locked");
+        Check(!ProcessScanner.IsAlwaysLockedName("nvcontainer") && ProcessScanner.IsAdvancedUnlockableName("nvcontainer"), "OEM hardware helper is advanced-unlockable, not permanent");
+        Check(!ProcessScanner.IsAlwaysLockedName("todesk") && !ProcessScanner.IsAdvancedUnlockableName("todesk"), "ordinary remote-control software is outside both locked tiers");
+        var permanentIds = normalScan.Programs.Where(p => p.AlwaysLocked).Select(p => p.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Check(permanentIds.Count > 0 && normalScan.Programs.Where(p => permanentIds.Contains(p.Id)).All(p => p.Locked), "permanent rows are locked in normal mode");
+        if (candidates.Count == 0) return;
+        var chosen = candidates[0];
+        var advanced = new AppSettings { SchemaVersion = SettingsStore.CurrentSchemaVersion, AdvancedMode = true };
+        var before = ProcessScanner.Scan(advanced, ctx);
+        Check(before.SelectedCount == 0 && before.Programs.Where(p => p.RequiresAdvanced && p.Locked == false).All(p => !p.Selected), "turning on Advanced Mode alone selects nothing automatically");
+        advanced.AdvancedSelectedIds.Add(chosen.Id);
+        var advScan = ProcessScanner.Scan(advanced, ctx);
+        var unlocked = advScan.Programs.Single(p => p.Id == chosen.Id);
+        Check(!unlocked.Locked && unlocked.RequiresAdvanced && unlocked.Selected, "explicit advanced selection unlocks and selects only that row");
+        Check(unlocked.LockReason.Contains("高级模式已解禁") && unlocked.Guard == false, "advanced-unlocked row is visibly marked and never put behind respawn guard");
+        Check(advScan.SelectedCount == 1, "other default-disabled rows remain unchecked after opt-in");
+        Check(advScan.Programs.Where(p => permanentIds.Contains(p.Id)).All(p => p.Locked && p.AlwaysLocked), "Advanced Mode never unlocks permanent core/security/self rows");
+        var stale = new AppSettings { SchemaVersion = SettingsStore.CurrentSchemaVersion };
+        stale.AdvancedSelectedIds.Add(chosen.Id);
+        var staleScan = ProcessScanner.Scan(stale, ctx);
+        Check(staleScan.Programs.Single(p => p.Id == chosen.Id).Locked && staleScan.SelectedCount == 0, "advanced selections are ignored when Advanced Mode is off");
+        SettingsStore.Save(advanced);
+        var loaded = SettingsStore.Load();
+        Check(loaded.AdvancedMode && loaded.AdvancedSelectedIds.Contains(chosen.Id), "Advanced Mode and its separate selections persist in settings");
+        SettingsStore.Save(normal);
+        var cleared = SettingsStore.Load();
+        Check(!cleared.AdvancedMode && cleared.AdvancedSelectedIds.Count == 0, "normal settings remain default-off with no advanced selections");
+        Console.WriteLine($"  Default scan: {normalScan.Programs.Count} rows, {candidates.Count} advanced-unlockable, {permanentIds.Count} permanently locked. Example unlocked: {chosen.DisplayName}.");
     }
 
     private sealed class TinyHttpServer : IDisposable
