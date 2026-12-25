@@ -29,7 +29,6 @@ internal sealed class MainFormV4 : Form
     private RectangleF CloseRect => Theme.R(VW - 60, 10, 44, 40);
     private RectangleF MaxRect => Theme.R(VW - 104, 10, 44, 40);
     private RectangleF MinRect => Theme.R(VW - 148, 10, 44, 40);
-    private RectangleF NotifyRect => Theme.R(14, VH - 136, 208, 44);
     private RectangleF SettingsNavRect => Theme.R(14, VH - 84, 208, 44);
     private RectangleF ActionRect => Theme.R(MainX + 24, TopY + 132, 188, 42);
     private RectangleF GuardOptionRect(bool sustained)
@@ -90,7 +89,7 @@ internal sealed class MainFormV4 : Form
     private int _programScroll, _hoverNav = -1, _hoverRow = -1, _hoverGuardOption = -1;
     private bool _dragging;
     private Point _dragStartCursor, _dragStartLocation;
-    private bool _hoverClose, _hoverMin, _hoverAction, _hoverViewAll, _hoverNotify, _hoverSettingsNav, _hoverRefresh;
+    private bool _hoverClose, _hoverMin, _hoverAction, _hoverViewAll, _hoverSettingsNav, _hoverRefresh;
     private bool _hoverMax;
     private bool _hoverHistoryLogs, _hoverHistoryData, _hoverSettingsLogs, _hoverSettingsData, _hoverSettingsGuard;
     private bool _hoverSettingsUpdate, _checkingUpdate, _downloadingUpdate;
@@ -748,7 +747,7 @@ internal sealed class MainFormV4 : Form
         float x = e.X / Theme.Scale, y = e.Y / Theme.Scale;
         int nav = -1; for (int i = 0; i < 4; i++) if (Hit(NavRect(i), x, y)) nav = i;
         bool hc = Hit(CloseRect, x, y), hm = Hit(MinRect, x, y), hx = Hit(MaxRect, x, y);
-        bool hn = Hit(NotifyRect, x, y), hs = Hit(SettingsNavRect, x, y);
+        bool hs = Hit(SettingsNavRect, x, y);
         bool ha = _page == Page.Dashboard && Hit(ActionRect, x, y) && !_busy;
         int hgo = -1;
         if (_page == Page.Dashboard && CanEdit)
@@ -763,16 +762,16 @@ internal sealed class MainFormV4 : Form
         bool hup = _page == Page.Settings && Hit(SettingsUpdateRect, x, y) && !_checkingUpdate && !_busy && !_refreshing;
         int hrw = _refreshing ? -1 : ProgramIndexAt(x, y);
         if (hrw >= 0 && _scan.Programs[hrw].Locked) hrw = -1;
-        bool changed = nav != _hoverNav || hc != _hoverClose || hm != _hoverMin || hx != _hoverMax || hn != _hoverNotify || hs != _hoverSettingsNav || ha != _hoverAction || hgo != _hoverGuardOption || hv != _hoverViewAll || hr != _hoverRefresh || hhl != _hoverHistoryLogs || hhd != _hoverHistoryData || hsl != _hoverSettingsLogs || hsd != _hoverSettingsData || hsg != _hoverSettingsGuard || hup != _hoverSettingsUpdate || hrw != _hoverRow;
-        _hoverNav = nav; _hoverClose = hc; _hoverMin = hm; _hoverMax = hx; _hoverNotify = hn; _hoverSettingsNav = hs; _hoverAction = ha; _hoverGuardOption = hgo; _hoverViewAll = hv; _hoverRefresh = hr; _hoverHistoryLogs = hhl; _hoverHistoryData = hhd; _hoverSettingsLogs = hsl; _hoverSettingsData = hsd; _hoverSettingsGuard = hsg; _hoverSettingsUpdate = hup; _hoverRow = hrw;
-        Cursor = (nav >= 0 || hc || hm || hx || hn || hs || ha || hgo >= 0 || hv || hr || hhl || hhd || hsl || hsd || hsg || hup || hrw >= 0) ? Cursors.Hand : Cursors.Default;
+        bool changed = nav != _hoverNav || hc != _hoverClose || hm != _hoverMin || hx != _hoverMax || hs != _hoverSettingsNav || ha != _hoverAction || hgo != _hoverGuardOption || hv != _hoverViewAll || hr != _hoverRefresh || hhl != _hoverHistoryLogs || hhd != _hoverHistoryData || hsl != _hoverSettingsLogs || hsd != _hoverSettingsData || hsg != _hoverSettingsGuard || hup != _hoverSettingsUpdate || hrw != _hoverRow;
+        _hoverNav = nav; _hoverClose = hc; _hoverMin = hm; _hoverMax = hx; _hoverSettingsNav = hs; _hoverAction = ha; _hoverGuardOption = hgo; _hoverViewAll = hv; _hoverRefresh = hr; _hoverHistoryLogs = hhl; _hoverHistoryData = hhd; _hoverSettingsLogs = hsl; _hoverSettingsData = hsd; _hoverSettingsGuard = hsg; _hoverSettingsUpdate = hup; _hoverRow = hrw;
+        Cursor = (nav >= 0 || hc || hm || hx || hs || ha || hgo >= 0 || hv || hr || hhl || hhd || hsl || hsd || hsg || hup || hrw >= 0) ? Cursors.Hand : Cursors.Default;
         if (changed) Invalidate();
         base.OnMouseMove(e);
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
-        _hoverNav = -1; _hoverRow = -1; _hoverGuardOption = -1; _hoverClose = _hoverMin = _hoverMax = _hoverAction = _hoverViewAll = _hoverNotify = _hoverSettingsNav = _hoverRefresh = false;
+        _hoverNav = -1; _hoverRow = -1; _hoverGuardOption = -1; _hoverClose = _hoverMin = _hoverMax = _hoverAction = _hoverViewAll = _hoverSettingsNav = _hoverRefresh = false;
         _hoverHistoryLogs = _hoverHistoryData = _hoverSettingsLogs = _hoverSettingsData = _hoverSettingsGuard = _hoverSettingsUpdate = false;
         Invalidate(); base.OnMouseLeave(e);
     }
@@ -786,7 +785,6 @@ internal sealed class MainFormV4 : Form
             if (Hit(MinRect, x, y)) { MinimizeToTaskbar(true); return; }
             if (Hit(MaxRect, x, y)) { ToggleMaximize(); return; }
             for (int i = 0; i < 4; i++) if (Hit(NavRect(i), x, y)) { SwitchPage((Page)i); return; }
-            if (Hit(NotifyRect, x, y)) { OpenLogs(); return; }
             if (Hit(SettingsNavRect, x, y)) { SwitchPage(Page.Settings); return; }
             if (_page == Page.Dashboard)
             {
@@ -899,25 +897,14 @@ internal sealed class MainFormV4 : Form
             DrawNavIcon(g, i, Theme.R(r.X + 17, r.Y + 13, 20, 20), active ? Mint : fg);
             Theme.DrawText(g, labels[i], active ? FNavBold : FNav, fg, Theme.R(r.X + 48, r.Y - 0.5f, 148, r.Height), StringAlignment.Near, StringAlignment.Center, false, false);
         }
-        // Bottom utility routes, mirroring the reference layout.
-        var nr = NotifyRect;
-        if (_hoverNotify) Theme.FillRound(g, Theme.Hex("#29494A"), nr, 13);
-        DrawNavIcon(g, 4, Theme.R(nr.X + 17, nr.Y + 12, 20, 20), Theme.Hex("#B2CBC6"));
-        Theme.DrawText(g, "通知", FNav, Theme.Hex("#B2CBC6"), Theme.R(nr.X + 48, nr.Y - 0.5f, 110, nr.Height), StringAlignment.Near, StringAlignment.Center, false, false);
-        int notes = ((_engine.State == SessionState.Active || _engine.PendingRecovery != null) ? 1 : 0) + (_noticeIsError ? 1 : 0);
-        if (notes > 0)
-        {
-            var badge = Theme.R(nr.X + 152, nr.Y + 10, 23, 23);
-            using var bb = new SolidBrush(Blue); g.FillEllipse(bb, badge);
-            Theme.DrawText(g, notes.ToString(), Theme.F(12, FontStyle.Bold), Color.White, badge, StringAlignment.Center, StringAlignment.Center, false, false);
-        }
+        // Bottom utility route: only real controls are shown.
         var sr = SettingsNavRect;
         bool sActive = _page == Page.Settings;
         if (sActive) { Theme.FillRound(g, Theme.Hex("#3B5657"), sr, 13); Theme.StrokeRound(g, A(Color.White, 26), RectangleF.Inflate(sr, -0.5f, -0.5f), 13, 1f); }
         else if (_hoverSettingsNav) Theme.FillRound(g, Theme.Hex("#29494A"), sr, 13);
-        DrawNavIcon(g, 5, Theme.R(sr.X + 17, sr.Y + 12, 20, 20), sActive ? Mint : Theme.Hex("#B2CBC6"));
+        DrawNavIcon(g, 4, Theme.R(sr.X + 17, sr.Y + 12, 20, 20), sActive ? Mint : Theme.Hex("#B2CBC6"));
         Theme.DrawText(g, "设置", sActive ? FNavBold : FNav, sActive ? Ink : Theme.Hex("#B2CBC6"), Theme.R(sr.X + 48, sr.Y - 0.5f, 140, sr.Height), StringAlignment.Near, StringAlignment.Center, false, false);
-        Theme.DrawText(g, "v0.6.4", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "v0.6.5", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
     }
 
     private static void DrawNavIcon(Graphics g, int kind, RectangleF r, Color c)
@@ -948,13 +935,6 @@ internal sealed class MainFormV4 : Form
         {
             var pts = new[] { new PointF(r.X + 10, r.Y + 1), new PointF(r.X + 17.3f, r.Y + 4), new PointF(r.X + 16.2f, r.Y + 13), new PointF(r.X + 10, r.Y + 19), new PointF(r.X + 3.8f, r.Y + 13), new PointF(r.X + 2.7f, r.Y + 4f), new PointF(r.X + 10, r.Y + 1) };
             g.DrawLines(pen, pts); g.DrawLines(pen, new[] { new PointF(r.X + 6.2f, r.Y + 10f), new PointF(r.X + 9f, r.Y + 12.8f), new PointF(r.X + 13.8f, r.Y + 7.4f) });
-        }
-        else if (kind == 4)
-        {
-            g.DrawArc(pen, r.X + 3.5f, r.Y + 2f, 13, 13, 180, 180);
-            g.DrawLine(pen, r.X + 3.5f, r.Y + 8.5f, r.X + 3.5f, r.Y + 13.5f); g.DrawLine(pen, r.X + 16.5f, r.Y + 8.5f, r.X + 16.5f, r.Y + 13.5f);
-            g.DrawLine(pen, r.X + 1.5f, r.Y + 14.5f, r.X + 18.5f, r.Y + 14.5f); g.DrawLine(pen, r.X + 8f, r.Y + 17.5f, r.X + 12f, r.Y + 17.5f);
-            g.DrawLine(pen, r.X + 10, r.Y + 1.5f, r.X + 10, r.Y + 2f);
         }
         else
         {
@@ -1457,7 +1437,7 @@ internal sealed class MainFormV4 : Form
         PaintSmallButton(g, SettingsDataRect, "打开数据目录", _hoverSettingsData);
         PaintSmallButton(g, SettingsUpdateRect, _checkingUpdate ? "检查中…" : _downloadingUpdate ? "正在更新…" : "检查更新", _hoverSettingsUpdate, enabled: !_checkingUpdate && !_busy && !_refreshing);
         using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 646, card.Right - 24, 646);
-        Theme.DrawText(g, "清场 GameClear  v0.6.4", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "清场 GameClear  v0.6.5", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "本地运行 · 不上传数据 · 可随时手动解除限制", FSmall, Muted, Theme.R(card.X + 36, 695, 620, 22), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "程序设置保存在当前用户的本地应用数据目录", FSmall, Subtle, Theme.R(card.Right - 390, 680, 354, 24), StringAlignment.Far, StringAlignment.Center, false, true);
     }
