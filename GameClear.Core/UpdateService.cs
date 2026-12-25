@@ -41,7 +41,13 @@ public static class UpdateService
             using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
             client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("GameClear-Update", $"{Math.Max(0, current.Major)}.{Math.Max(0, current.Minor)}.{Math.Max(0, current.Build)}"));
             client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-            using var response = await client.GetAsync(feedUrl ?? DefaultFeedUrl, cancellationToken).ConfigureAwait(false);
+            string requestUrl = feedUrl ?? $"{DefaultFeedUrl}?t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
+            if (feedUrl == null)
+            {
+                client.DefaultRequestHeaders.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
+                client.DefaultRequestHeaders.Pragma.Add(new NameValueHeaderValue("no-cache"));
+            }
+            using var response = await client.GetAsync(requestUrl, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
                 return Failure(current, $"更新服务返回 HTTP {(int)response.StatusCode}");
             string json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
