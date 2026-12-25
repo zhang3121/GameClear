@@ -27,13 +27,25 @@ internal sealed class ThemePickerDialog : Form
         {
             var g = e.Graphics; Theme.Prepare(g);
             float w = Width / Theme.Scale, h = Height / Theme.Scale;
-            var r = new RectangleF(1, 1, w - 2, h - 2);
-            using (var path = Theme.Round(r, 14))
+            // Paint from the outside in: solid rounded border first, then clip all
+            // background/gradient content to its strict interior. This prevents
+            // antialiased gradient pixels from bleeding past the border.
+            var outer = new RectangleF(2, 2, w - 4, h - 4);
+            float thickness = _selected ? 2.2f : _hover ? 1.5f : 1.1f;
+            var inner = RectangleF.Inflate(outer, -thickness, -thickness);
+            using (var outerPath = Theme.Round(outer, 14))
             {
-                using var bg = new LinearGradientBrush(r, _palette.BgTop, _palette.BgBottom, 20f) { WrapMode = WrapMode.TileFlipXY };
-                g.FillPath(bg, path);
+                Color borderColor = _selected || _hover ? _palette.Accent : _palette.CardBorder;
+                using var border = new SolidBrush(borderColor);
+                g.FillPath(border, outerPath);
+            }
+            using (var clipPath = Theme.Round(inner, Math.Max(2f, 14f - thickness)))
+            {
+                g.SetClip(clipPath, CombineMode.Intersect);
+                using var bg = new LinearGradientBrush(inner, _palette.BgTop, _palette.BgBottom, 20f) { WrapMode = WrapMode.TileFlipXY };
+                g.FillRectangle(bg, inner);
                 using var side = new SolidBrush(_palette.SideTop);
-                g.FillRectangle(side, new RectangleF(r.X, r.Y, 12, r.Height));
+                g.FillRectangle(side, new RectangleF(inner.X, inner.Y, 12, inner.Height));
                 // Miniature dashboard card with its own gradient and accent glow.
                 var card = new RectangleF(34, 11, 132, h - 22);
                 using var cardPath = Theme.Round(card, 11);
@@ -58,19 +70,13 @@ internal sealed class ThemePickerDialog : Form
                 Theme.DrawText(g, _palette.Tagline, Theme.F(11.5f), _palette.Muted, new RectangleF(184, 34, w - 198, 21), StringAlignment.Near, StringAlignment.Center);
                 if (_selected)
                 {
-                    using var sel = new Pen(_palette.Accent, 2.2f) { Alignment = PenAlignment.Inset };
-                    g.DrawPath(sel, path);
                     using var dot = new SolidBrush(_palette.Accent);
                     g.FillEllipse(dot, w - 28, (h - 14) / 2f, 14, 14);
                     using var tick = new Pen(_palette.AccentInk, 1.7f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
                     g.DrawLines(tick, new[] { new PointF(w - 24.5f, h / 2f), new PointF(w - 22f, h / 2f + 2.7f), new PointF(w - 18.5f, h / 2f - 2.5f) });
                 }
-                else
-                {
-                    using var border = new Pen(_hover ? _palette.Accent : _palette.CardBorder, _hover ? 1.4f : 1f) { Alignment = PenAlignment.Inset };
-                    g.DrawPath(border, path);
-                }
             }
+            g.ResetClip();
         }
     }
 

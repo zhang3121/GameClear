@@ -34,7 +34,7 @@
 
 前往 [GitHub Releases](https://github.com/zhang3121/GameClear/releases/latest) 下载最新的 `GameClear.exe`，双击即可运行，无需安装。
 
-当前版本 **v0.9.0** 的发布文件为单文件自包含程序。
+当前版本 **v0.9.1** 的发布文件为单文件自包含程序。
 
 > 程序目前未做商业代码签名。Windows SmartScreen 可能提示未知发布者，请确认下载来源为当前仓库 Releases，并核对发布页给出的 SHA-256。
 

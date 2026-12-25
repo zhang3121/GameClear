@@ -1244,7 +1244,7 @@ internal sealed class MainFormV4 : Form
         float settingsIconX = collapsed ? sr.X + (sr.Width - 20) / 2f : sr.X + 17;
         DrawNavIcon(g, 4, Theme.R(settingsIconX, sr.Y + 12, 20, 20), sActive ? Mint : Theme.Hex("#B2CBC6"));
         if (!collapsed) Theme.DrawText(g, "设置", sActive ? FNavBold : FNav, sActive ? Ink : Theme.Hex("#B2CBC6"), Theme.R(sr.X + 48, sr.Y - 0.5f, 140, sr.Height), StringAlignment.Near, StringAlignment.Center, false, false);
-        if (!collapsed) Theme.DrawText(g, "v0.9.0", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
+        if (!collapsed) Theme.DrawText(g, "v0.9.1", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
         // Real collapse / expand control in the upper-left rail.
         var toggle = SidebarToggleRect;
         if (_hoverSidebarToggle) Theme.FillRound(g, Theme.Hex("#29494A"), toggle, 9);
@@ -1875,7 +1875,7 @@ internal sealed class MainFormV4 : Form
         PaintSmallButton(g, SettingsUpdateRect, _checkingUpdate ? "检查中…" : _downloadingUpdate ? "正在更新…" : "检查更新", _hoverSettingsUpdate, enabled: !_checkingUpdate && !_busy && !_refreshing);
         PaintSmallButton(g, SettingsThemeRect, "配色主题", _hoverSettingsTheme);
         using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 646, card.Right - 24, 646);
-        Theme.DrawText(g, "清场 GameClear  v0.9.0", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "清场 GameClear  v0.9.1", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "本地运行 · 不上传数据 · 可随时手动解除限制", FSmall, Muted, Theme.R(card.X + 36, 695, 620, 22), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "程序设置保存在当前用户的本地应用数据目录", FSmall, Subtle, Theme.R(card.Right - 390, 680, 354, 24), StringAlignment.Far, StringAlignment.Center, false, true);
     }
