@@ -158,7 +158,9 @@ public static class UpdateService
                     client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("GameClear-Update", "download"));
                     using var attemptTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     attemptTimeout.CancelAfter(TimeSpan.FromMinutes(2));
-                    using var response = await client.GetAsync(downloadUri, HttpCompletionOption.ResponseHeadersRead, attemptTimeout.Token).ConfigureAwait(false);
+                    using var headerTimeout = CancellationTokenSource.CreateLinkedTokenSource(attemptTimeout.Token);
+                    headerTimeout.CancelAfter(TimeSpan.FromSeconds(15));
+                    using var response = await client.GetAsync(downloadUri, HttpCompletionOption.ResponseHeadersRead, headerTimeout.Token).ConfigureAwait(false);
                     response.EnsureSuccessStatusCode();
                     long total = response.Content.Headers.ContentLength ?? update.AssetSize;
                     using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -170,8 +172,12 @@ public static class UpdateService
                         long received = 0;
                         int lastPercent = -1;
                         int read;
-                        while ((read = await input.ReadAsync(buffer.AsMemory(0, buffer.Length), attemptTimeout.Token).ConfigureAwait(false)) > 0)
+                        while (true)
                         {
+                            using var stallTimeout = CancellationTokenSource.CreateLinkedTokenSource(attemptTimeout.Token);
+                            stallTimeout.CancelAfter(TimeSpan.FromSeconds(15));
+                            read = await input.ReadAsync(buffer.AsMemory(0, buffer.Length), stallTimeout.Token).ConfigureAwait(false);
+                            if (read <= 0) break;
                             await output.WriteAsync(buffer.AsMemory(0, read), attemptTimeout.Token).ConfigureAwait(false);
                             hash.AppendData(buffer, 0, read);
                             received += read;
