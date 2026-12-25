@@ -401,7 +401,7 @@ internal sealed class MainFormV4 : Form
         string pending = Path.Combine(AppPaths.UpdatesDirectory, versionFolder, "GameClear.exe");
         _busy = true;
         _downloadingUpdate = true;
-        _busyLabel = "正在下载更新 0%";
+        _busyLabel = "正在连接更新服务器…";
         _notice = ""; _noticeIsError = false; _justRestored = false;
         UpdateTray(); Invalidate();
         try
@@ -409,7 +409,7 @@ internal sealed class MainFormV4 : Form
             var progress = new Progress<int>(percent =>
             {
                 if (IsDisposed) return;
-                _busyLabel = $"正在下载更新 {percent}%";
+                _busyLabel = percent < 0 ? "正在连接更新服务器…" : $"正在下载更新 {percent}%";
                 UpdateTray(); Invalidate();
             });
             await UpdateService.DownloadVerifiedAsync(update, pending, progress);
@@ -917,7 +917,7 @@ internal sealed class MainFormV4 : Form
         else if (_hoverSettingsNav) Theme.FillRound(g, Theme.Hex("#29494A"), sr, 13);
         DrawNavIcon(g, 5, Theme.R(sr.X + 17, sr.Y + 12, 20, 20), sActive ? Mint : Theme.Hex("#B2CBC6"));
         Theme.DrawText(g, "设置", sActive ? FNavBold : FNav, sActive ? Ink : Theme.Hex("#B2CBC6"), Theme.R(sr.X + 48, sr.Y - 0.5f, 140, sr.Height), StringAlignment.Near, StringAlignment.Center, false, false);
-        Theme.DrawText(g, "v0.6.2", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "v0.6.3", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
     }
 
     private static void DrawNavIcon(Graphics g, int kind, RectangleF r, Color c)
@@ -1457,7 +1457,7 @@ internal sealed class MainFormV4 : Form
         PaintSmallButton(g, SettingsDataRect, "打开数据目录", _hoverSettingsData);
         PaintSmallButton(g, SettingsUpdateRect, _checkingUpdate ? "检查中…" : _downloadingUpdate ? "正在更新…" : "检查更新", _hoverSettingsUpdate, enabled: !_checkingUpdate && !_busy && !_refreshing);
         using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 646, card.Right - 24, 646);
-        Theme.DrawText(g, "清场 GameClear  v0.6.2", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "清场 GameClear  v0.6.3", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "本地运行 · 不上传数据 · 可随时手动解除限制", FSmall, Muted, Theme.R(card.X + 36, 695, 620, 22), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "程序设置保存在当前用户的本地应用数据目录", FSmall, Subtle, Theme.R(card.Right - 390, 680, 354, 24), StringAlignment.Far, StringAlignment.Center, false, true);
     }

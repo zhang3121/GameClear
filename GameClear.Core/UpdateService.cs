@@ -144,42 +144,69 @@ public static class UpdateService
         string partPath = destinationPath + ".part";
         try
         {
-            using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
-            client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("GameClear-Update", "download"));
-            using var response = await client.GetAsync(downloadUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-            long total = response.Content.Headers.ContentLength ?? update.AssetSize;
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            byte[] buffer = ArrayPool<byte>.Shared.Rent(131072);
-            try
+            Exception? lastError = null;
+            for (int attempt = 1; attempt <= 4; attempt++)
             {
-                await using var input = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-                await using var output = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.None, 131072, useAsync: true);
-                long received = 0;
-                int lastPercent = -1;
-                int read;
-                while ((read = await input.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false)) > 0)
+                cancellationToken.ThrowIfCancellationRequested();
+                progress?.Report(-attempt);
+                try
                 {
-                    await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                    hash.AppendData(buffer, 0, read);
-                    received += read;
-                    if (total > 0)
+                    // A fresh handler on every attempt gives a stalled CDN address
+                    // another chance to resolve/connect instead of hanging for minutes.
+                    using var handler = new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(10) };
+                    using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(2) };
+                    client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("GameClear-Update", "download"));
+                    using var attemptTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    attemptTimeout.CancelAfter(TimeSpan.FromMinutes(2));
+                    using var response = await client.GetAsync(downloadUri, HttpCompletionOption.ResponseHeadersRead, attemptTimeout.Token).ConfigureAwait(false);
+                    response.EnsureSuccessStatusCode();
+                    long total = response.Content.Headers.ContentLength ?? update.AssetSize;
+                    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    byte[] buffer = ArrayPool<byte>.Shared.Rent(131072);
+                    try
                     {
-                        int percent = (int)Math.Clamp(received * 100 / total, 0, 100);
-                        if (percent != lastPercent) { progress?.Report(percent); lastPercent = percent; }
+                        await using var input = await response.Content.ReadAsStreamAsync(attemptTimeout.Token).ConfigureAwait(false);
+                        await using var output = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.None, 131072, useAsync: true);
+                        long received = 0;
+                        int lastPercent = -1;
+                        int read;
+                        while ((read = await input.ReadAsync(buffer.AsMemory(0, buffer.Length), attemptTimeout.Token).ConfigureAwait(false)) > 0)
+                        {
+                            await output.WriteAsync(buffer.AsMemory(0, read), attemptTimeout.Token).ConfigureAwait(false);
+                            hash.AppendData(buffer, 0, read);
+                            received += read;
+                            if (total > 0)
+                            {
+                                int percent = (int)Math.Clamp(received * 100 / total, 0, 100);
+                                if (percent != lastPercent) { progress?.Report(percent); lastPercent = percent; }
+                            }
+                        }
+                        await output.FlushAsync(attemptTimeout.Token).ConfigureAwait(false);
+                        if (update.AssetSize > 0 && received != update.AssetSize)
+                            throw new InvalidDataException($"下载文件大小不符：应为 {update.AssetSize} 字节，实际收到 {received} 字节");
+                        string actual = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+                        if (!string.Equals(actual, update.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException("新版本的 SHA-256 校验失败，文件可能损坏或被篡改");
                     }
+                    finally { ArrayPool<byte>.Shared.Return(buffer); }
+                    File.Move(partPath, destinationPath, true);
+                    progress?.Report(100);
+                    return update.ExpectedSha256;
                 }
-                await output.FlushAsync(cancellationToken).ConfigureAwait(false);
-                if (update.AssetSize > 0 && received != update.AssetSize)
-                    throw new InvalidDataException($"下载文件大小不符：应为 {update.AssetSize} 字节，实际收到 {received} 字节");
-                string actual = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
-                if (!string.Equals(actual, update.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("新版本的 SHA-256 校验失败，文件可能损坏或被篡改");
+                catch (InvalidDataException) { throw; }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    lastError = new TimeoutException("连接或下载超时");
+                    AppLog.Warn($"Update download attempt {attempt} timed out");
+                }
+                catch (Exception ex) when (ex is HttpRequestException or IOException)
+                {
+                    lastError = ex;
+                    AppLog.Warn($"Update download attempt {attempt} failed: {ex.Message}");
+                }
+                if (attempt < 4) await Task.Delay(TimeSpan.FromMilliseconds(750 * attempt), cancellationToken).ConfigureAwait(false);
             }
-            finally { ArrayPool<byte>.Shared.Return(buffer); }
-            File.Move(partPath, destinationPath, true);
-            progress?.Report(100);
-            return update.ExpectedSha256;
+            throw new IOException("多次尝试后仍无法从更新服务器下载安装包：" + (lastError?.Message ?? "网络不可用"), lastError);
         }
         catch
         {
