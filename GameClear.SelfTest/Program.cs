@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -43,6 +45,7 @@ internal static class Program
             Console.WriteLine("Guard processes before test: " + CountDummy());
             TestPowerSnapshotReadOnly();
             TestHostContextAndCatalog();
+            TestRemoteUpdateService();
             TestStartGuardRestore(dummy);
             TestGuardCircuitBreaker(dummy);
             TestOneShotGuardDisabled(dummy);
@@ -70,6 +73,102 @@ internal static class Program
         Check(snap.OriginalSchemeGuid.Length == 36, "power scheme GUID can be read");
         Check(snap.RegistryValues.Count == 2, "Game Mode registry values can be snapshotted");
         Console.WriteLine("  Current scheme: " + snap.OriginalSchemeName + " (" + snap.OriginalSchemeGuid + ")");
+    }
+
+    private static void TestRemoteUpdateService()
+    {
+        Console.WriteLine();
+        Console.WriteLine("[Update] GitHub release parsing, integrity verification and tamper rejection");
+        var current = new Version(0, 6, 0, 0);
+        Check(UpdateService.ParseTag("v0.6.1") == new Version(0, 6, 0 + 1), "release tag v0.6.1 parses as semantic version");
+        Check(UpdateService.ParseTag("v1.2.3-beta+abc") == new Version(1, 2, 3), "prerelease/build suffix is ignored for ordering");
+        Check(UpdateService.ParseTag("not-a-version") == null, "invalid tag is rejected");
+        string digest = new('a', 64);
+        string json = $$"""
+        {"tag_name":"v0.6.1","body":"## 更新\r\n- 修复若干问题","html_url":"https://github.com/zhang3121/GameClear/releases/tag/v0.6.1","draft":false,"prerelease":false,
+         "assets":[{"name":"README.md","size":10,"digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","browser_download_url":"https://example.invalid/readme"},
+                    {"name":"GameClear.exe","size":123456,"digest":"sha256:{{digest}}","browser_download_url":"https://example.invalid/GameClear.exe"}]}
+        """;
+        var parsed = UpdateService.ParseLatestRelease(json, current);
+        Check(parsed.Success && parsed.UpdateAvailable && parsed.LatestText == "v0.6.1", "newer GitHub release is detected");
+        Check(parsed.DownloadUrl.EndsWith("/GameClear.exe", StringComparison.Ordinal) && parsed.AssetSize == 123456, "installer asset URL and size are selected");
+        Check(parsed.ExpectedSha256 == digest && UpdateService.IsSha256(parsed.ExpectedSha256), "GitHub SHA-256 digest is extracted");
+        Check(parsed.ReleaseNotes.Contains("修复若干问题"), "release notes are carried into the prompt");
+        Check(!UpdateService.ParseLatestRelease(json, new Version(0, 6, 1)).UpdateAvailable, "same version does not prompt again");
+        Check(!UpdateService.ParseLatestRelease(json, new Version(0, 7, 0)).UpdateAvailable, "older release never downgrades");
+        var noDigest = UpdateService.ParseLatestRelease(json.Replace("sha256:" + digest, ""), current);
+        Check(noDigest.UpdateAvailable && string.IsNullOrEmpty(noDigest.ExpectedSha256), "missing digest is detected and never invented");
+        Check(!UpdateService.IsSha256("../bad") && !UpdateService.IsSha256(new string('z', 64)), "malformed hashes are rejected");
+        Check(!UpdateService.ParseLatestRelease("not json", current).Success, "invalid JSON returns a safe error");
+        UpdateService.DownloadVerifiedAsync(new UpdateCheckResult { UpdateAvailable = true, DownloadUrl = "http://example.invalid/a.exe", ExpectedSha256 = digest }, Path.Combine(AppPaths.DataDirectory, "unsafe.bin")).ContinueWith(t => Check(t.IsFaulted && t.Exception!.InnerException is InvalidDataException, "non-HTTPS update URL is refused")).Wait();
+
+        byte[] payload = Encoding.UTF8.GetBytes("GameClear updater self-test payload " + new string('x', 8000));
+        string payloadHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload)).ToLowerInvariant();
+        string goodPath = Path.Combine(AppPaths.DataDirectory, "update-good.bin");
+        using (var server = new TinyHttpServer(payload))
+        {
+            var update = new UpdateCheckResult { UpdateAvailable = true, DownloadUrl = server.Url, ExpectedSha256 = payloadHash, AssetSize = payload.Length };
+            var percents = new CaptureProgress();
+            string verified = UpdateService.DownloadVerifiedAsync(update, goodPath, percents, allowInsecureLoopbackForTests: true).GetAwaiter().GetResult();
+            Check(verified == payloadHash && UpdateService.ComputeSha256(goodPath) == payloadHash, "HTTPS download helper verifies and persists exact bytes");
+            Check(percents.Values.Count > 0 && percents.Values[^1] == 100, "progress reaches 100 percent");
+        }
+        string badPath = Path.Combine(AppPaths.DataDirectory, "update-tampered.bin");
+        using (var server = new TinyHttpServer(payload))
+        {
+            var tampered = new UpdateCheckResult { UpdateAvailable = true, DownloadUrl = server.Url, ExpectedSha256 = new string('0', 64), AssetSize = payload.Length };
+            bool rejected = false;
+            try { UpdateService.DownloadVerifiedAsync(tampered, badPath, allowInsecureLoopbackForTests: true).GetAwaiter().GetResult(); }
+            catch (InvalidDataException) { rejected = true; }
+            Check(rejected && !File.Exists(badPath) && !File.Exists(badPath + ".part"), "tampered payload is rejected and partial files are removed");
+        }
+    }
+
+    private sealed class TinyHttpServer : IDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly Task _done;
+        public string Url { get; }
+        public TinyHttpServer(byte[] payload)
+        {
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            int port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            Url = $"http://127.0.0.1:{port}/GameClear.exe";
+            _done = Task.Run(async () =>
+            {
+                try
+                {
+                    using var client = await _listener.AcceptTcpClientAsync();
+                    using var stream = client.GetStream();
+                    byte[] buffer = new byte[8192];
+                    int received = 0;
+                    while (received < buffer.Length)
+                    {
+                        int count = await stream.ReadAsync(buffer.AsMemory(received));
+                        if (count <= 0) break;
+                        received += count;
+                        if (Encoding.ASCII.GetString(buffer, 0, received).Contains("\r\n\r\n", StringComparison.Ordinal)) break;
+                    }
+                    string header = $"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n";
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes(header));
+                    await stream.WriteAsync(payload);
+                    await stream.FlushAsync();
+                }
+                catch { }
+            });
+        }
+        public void Dispose()
+        {
+            _listener.Stop();
+            try { _done.Wait(1000); } catch { }
+        }
+    }
+
+    private sealed class CaptureProgress : IProgress<int>
+    {
+        public List<int> Values { get; } = [];
+        public void Report(int value) => Values.Add(value);
     }
 
     private static void TestHostContextAndCatalog()

@@ -44,6 +44,7 @@ internal sealed class MainFormV4 : Form
     private RectangleF HistoryDataRect => Theme.R(MainRight - 176, 108, 150, 38);
     private RectangleF SettingsLogsRect => Theme.R(MainX + 36, 572, 170, 42);
     private RectangleF SettingsDataRect => Theme.R(MainX + 222, 572, 170, 42);
+    private RectangleF SettingsUpdateRect => Theme.R(MainX + 408, 572, 152, 42);
 
     private static readonly Color BgA = Theme.Hex("#1D3A3B"), BgB = Theme.Hex("#132829");
     private static readonly Color SideA = Theme.Hex("#224042"), SideB = Theme.Hex("#183435");
@@ -92,6 +93,8 @@ internal sealed class MainFormV4 : Form
     private bool _hoverClose, _hoverMin, _hoverAction, _hoverViewAll, _hoverNotify, _hoverSettingsNav, _hoverRefresh;
     private bool _hoverMax;
     private bool _hoverHistoryLogs, _hoverHistoryData, _hoverSettingsLogs, _hoverSettingsData, _hoverSettingsGuard;
+    private bool _hoverSettingsUpdate, _checkingUpdate, _downloadingUpdate;
+    private DateTime _lastUpdateCheckUtc = DateTime.MinValue;
     private List<HistoryRow>? _historyRows;
     private const int HotkeyId = 0x4743;
 
@@ -215,6 +218,15 @@ internal sealed class MainFormV4 : Form
             _recoveryPromptScheduled = true;
             BeginInvoke(() => PromptRecovery());
         }
+        bool handoff = _args.Contains("--elevated-start", StringComparer.OrdinalIgnoreCase) || _args.Contains("--elevated-restore", StringComparer.OrdinalIgnoreCase);
+        if (!handoff && _engine.PendingRecovery == null && !_args.Contains(SelfUpdater.SkipCheckSwitch, StringComparer.OrdinalIgnoreCase))
+            _ = DelayedUpdateCheckAsync();
+    }
+
+    private async Task DelayedUpdateCheckAsync()
+    {
+        await Task.Delay(1800);
+        if (!IsDisposed) await CheckForUpdatesAsync(false);
     }
 
     private async Task RefreshMetricsAsync()
@@ -237,6 +249,8 @@ internal sealed class MainFormV4 : Form
             _gpu = MetricsService.ReadGpu();
             UpdateTray();
             Invalidate();
+            if (_lastUpdateCheckUtc != DateTime.MinValue && (DateTime.UtcNow - _lastUpdateCheckUtc).TotalHours >= 6 && CanEdit && !_checkingUpdate)
+                _ = CheckForUpdatesAsync(false);
         }
         catch (Exception ex) { AppLog.Error("刷新指标失败", ex); }
     }
@@ -279,6 +293,119 @@ internal sealed class MainFormV4 : Form
         SettingsStore.Save(_settings);
         AppLog.Info("Post-clear handling selected: " + (sustained ? "keep-suppressed" : "close-once"));
         Invalidate();
+    }
+
+    private void ShowInfo(string title, string message)
+    {
+        using var dialog = new DarkDialog(title, message);
+        dialog.ShowDialog(this);
+    }
+
+    private static string CleanUpdateNotes(string body)
+    {
+        string text = (body ?? "").Replace("\r\n", "\n").Replace("**", "").Replace("`", "").Trim();
+        string[] lines = text.Split('\n').Select(line => line.StartsWith("## ", StringComparison.Ordinal) ? line[3..].Trim() : line).ToArray();
+        text = string.Join("\n", lines).Trim();
+        const int limit = 680;
+        if (text.Length > limit) text = text[..limit].TrimEnd() + "…";
+        return string.IsNullOrWhiteSpace(text) ? "新版本包含稳定性与体验改进。" : text;
+    }
+
+    private async Task CheckForUpdatesAsync(bool manual)
+    {
+        if (_checkingUpdate || _downloadingUpdate) return;
+        if (!CanEdit)
+        {
+            if (manual) ShowInfo("暂时无法检查更新", "请先解除正在进行的游戏模式、等待恢复上次会话或完成当前操作，再检查更新。");
+            return;
+        }
+        _checkingUpdate = true;
+        _lastUpdateCheckUtc = DateTime.UtcNow;
+        Invalidate();
+        try
+        {
+            var current = UpdateService.Normalize(typeof(Program).Assembly.GetName().Version ?? new Version(0, 6, 0));
+            var result = await UpdateService.CheckForUpdateAsync(current);
+            if (!result.Success)
+            {
+                AppLog.Warn("Update check failed: " + result.Error);
+                if (manual) ShowInfo("检查更新失败", result.Error + "\n\n当前版本 " + result.CurrentText + "。请检查网络后重试，或前往 GitHub Releases 手动下载。");
+                return;
+            }
+            if (!result.UpdateAvailable)
+            {
+                AppLog.Info($"Update check: already latest ({result.CurrentText})");
+                if (manual) ShowInfo("已是最新版本", $"当前版本 {result.CurrentText} 已是最新，无需更新。\n\n更新源：GitHub Releases（zhang3121/GameClear）。");
+                return;
+            }
+            AppLog.Info($"Update available: current={result.CurrentText} latest={result.LatestText} size={result.AssetSize}");
+            if (string.IsNullOrEmpty(result.DownloadUrl) || string.IsNullOrEmpty(result.ExpectedSha256))
+            {
+                const string missing = "新版本已经发布，但发布页缺少可自动安装的程序或 SHA-256 校验值。请前往 GitHub Releases 手动下载。";
+                AppLog.Warn("Update available but automatic install is unavailable: " + result.Tag);
+                if (manual) ShowInfo("发现新版本 " + result.LatestText, missing);
+                return;
+            }
+            if (_engine.State != SessionState.Idle || _engine.PendingRecovery != null || _busy || _refreshing)
+            {
+                if (manual) ShowInfo("现在还不能更新", "游戏模式或当前操作仍在进行。请先解除限制并让清场回到待机，再检查更新。");
+                return;
+            }
+            string size = result.AssetSize > 0 ? $"{result.AssetSize / 1048576.0:0.0} MB" : "大小未知";
+            string msg = $"当前版本：{result.CurrentText}\n最新版本：{result.LatestText}（{size}）\n\n更新内容：\n{CleanUpdateNotes(result.ReleaseNotes)}\n\n新版会先下载到本地并校验 SHA-256，验证通过后替换当前程序并自动重启清场。是否现在更新？";
+            using var dialog = new DarkDialog("发现新版本 " + result.LatestText, msg, "下载并更新", "稍后");
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            await DownloadAndApplyUpdateAsync(result);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Update check failed unexpectedly", ex);
+            if (manual) ShowInfo("检查更新失败", "检查更新时出现异常：" + ex.Message);
+        }
+        finally { _checkingUpdate = false; if (!IsDisposed) Invalidate(); }
+    }
+
+    private async Task DownloadAndApplyUpdateAsync(UpdateCheckResult update)
+    {
+        string? target = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            ShowInfo("无法自动更新", "没有找到当前程序路径，请前往 GitHub Releases 手动下载新版。");
+            return;
+        }
+        string versionFolder = $"v{update.LatestVersion?.Major ?? 0}.{update.LatestVersion?.Minor ?? 0}.{update.LatestVersion?.Build ?? 0}";
+        string pending = Path.Combine(AppPaths.UpdatesDirectory, versionFolder, "GameClear.exe");
+        _busy = true;
+        _downloadingUpdate = true;
+        _busyLabel = "正在下载更新 0%";
+        _notice = ""; _noticeIsError = false; _justRestored = false;
+        UpdateTray(); Invalidate();
+        try
+        {
+            var progress = new Progress<int>(percent =>
+            {
+                if (IsDisposed) return;
+                _busyLabel = $"正在下载更新 {percent}%";
+                UpdateTray(); Invalidate();
+            });
+            await UpdateService.DownloadVerifiedAsync(update, pending, progress);
+            AppLog.Info($"Update downloaded and verified: {versionFolder} sha256={update.ExpectedSha256}");
+            _busyLabel = "校验通过，正在重启…";
+            UpdateTray(); Invalidate();
+            if (!SelfUpdater.StartInstaller(pending, target, Environment.ProcessId, update.ExpectedSha256, out string error))
+                throw new InvalidOperationException(string.IsNullOrWhiteSpace(error) ? "无法启动更新程序" : error);
+            AppLog.Info($"Updater launched; closing v{typeof(Program).Assembly.GetName().Version} for replacement");
+            _busy = false; _downloadingUpdate = false; _busyLabel = "";
+            _reallyExit = true; _timer.Stop(); _tray.Visible = false; Close();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Automatic update failed", ex);
+            _busy = false; _downloadingUpdate = false; _busyLabel = "";
+            _notice = "更新失败：" + ex.Message; _noticeIsError = true;
+            UpdateTray(); Invalidate();
+            ShowInfo("更新没有完成", ex.Message + "\n\n当前版本没有被改动，可以稍后重试，或前往 GitHub Releases 手动下载新版。");
+        }
     }
 
     private async Task ManualRefreshAsync()
@@ -609,11 +736,12 @@ internal sealed class MainFormV4 : Form
         bool hr = _page == Page.Programs && Hit(RefreshRect, x, y) && !_busy && !_refreshing;
         bool hhl = _page == Page.History && Hit(HistoryLogsRect, x, y), hhd = _page == Page.History && Hit(HistoryDataRect, x, y);
         bool hsl = _page == Page.Settings && Hit(SettingsLogsRect, x, y), hsd = _page == Page.Settings && Hit(SettingsDataRect, x, y), hsg = _page == Page.Settings && Hit(SettingsGuardRow(), x, y) && CanEdit;
+        bool hup = _page == Page.Settings && Hit(SettingsUpdateRect, x, y) && !_checkingUpdate && !_busy && !_refreshing;
         int hrw = _refreshing ? -1 : ProgramIndexAt(x, y);
         if (hrw >= 0 && _scan.Programs[hrw].Locked) hrw = -1;
-        bool changed = nav != _hoverNav || hc != _hoverClose || hm != _hoverMin || hx != _hoverMax || hn != _hoverNotify || hs != _hoverSettingsNav || ha != _hoverAction || hgo != _hoverGuardOption || hv != _hoverViewAll || hr != _hoverRefresh || hhl != _hoverHistoryLogs || hhd != _hoverHistoryData || hsl != _hoverSettingsLogs || hsd != _hoverSettingsData || hsg != _hoverSettingsGuard || hrw != _hoverRow;
-        _hoverNav = nav; _hoverClose = hc; _hoverMin = hm; _hoverMax = hx; _hoverNotify = hn; _hoverSettingsNav = hs; _hoverAction = ha; _hoverGuardOption = hgo; _hoverViewAll = hv; _hoverRefresh = hr; _hoverHistoryLogs = hhl; _hoverHistoryData = hhd; _hoverSettingsLogs = hsl; _hoverSettingsData = hsd; _hoverSettingsGuard = hsg; _hoverRow = hrw;
-        Cursor = (nav >= 0 || hc || hm || hx || hn || hs || ha || hgo >= 0 || hv || hr || hhl || hhd || hsl || hsd || hsg || hrw >= 0) ? Cursors.Hand : Cursors.Default;
+        bool changed = nav != _hoverNav || hc != _hoverClose || hm != _hoverMin || hx != _hoverMax || hn != _hoverNotify || hs != _hoverSettingsNav || ha != _hoverAction || hgo != _hoverGuardOption || hv != _hoverViewAll || hr != _hoverRefresh || hhl != _hoverHistoryLogs || hhd != _hoverHistoryData || hsl != _hoverSettingsLogs || hsd != _hoverSettingsData || hsg != _hoverSettingsGuard || hup != _hoverSettingsUpdate || hrw != _hoverRow;
+        _hoverNav = nav; _hoverClose = hc; _hoverMin = hm; _hoverMax = hx; _hoverNotify = hn; _hoverSettingsNav = hs; _hoverAction = ha; _hoverGuardOption = hgo; _hoverViewAll = hv; _hoverRefresh = hr; _hoverHistoryLogs = hhl; _hoverHistoryData = hhd; _hoverSettingsLogs = hsl; _hoverSettingsData = hsd; _hoverSettingsGuard = hsg; _hoverSettingsUpdate = hup; _hoverRow = hrw;
+        Cursor = (nav >= 0 || hc || hm || hx || hn || hs || ha || hgo >= 0 || hv || hr || hhl || hhd || hsl || hsd || hsg || hup || hrw >= 0) ? Cursors.Hand : Cursors.Default;
         if (changed) Invalidate();
         base.OnMouseMove(e);
     }
@@ -621,7 +749,7 @@ internal sealed class MainFormV4 : Form
     protected override void OnMouseLeave(EventArgs e)
     {
         _hoverNav = -1; _hoverRow = -1; _hoverGuardOption = -1; _hoverClose = _hoverMin = _hoverMax = _hoverAction = _hoverViewAll = _hoverNotify = _hoverSettingsNav = _hoverRefresh = false;
-        _hoverHistoryLogs = _hoverHistoryData = _hoverSettingsLogs = _hoverSettingsData = _hoverSettingsGuard = false;
+        _hoverHistoryLogs = _hoverHistoryData = _hoverSettingsLogs = _hoverSettingsData = _hoverSettingsGuard = _hoverSettingsUpdate = false;
         Invalidate(); base.OnMouseLeave(e);
     }
 
@@ -659,6 +787,7 @@ internal sealed class MainFormV4 : Form
                 if (Hit(SettingsGuardRow(), x, y)) { ToggleGuard(); return; }
                 if (Hit(SettingsLogsRect, x, y)) { OpenLogs(); return; }
                 if (Hit(SettingsDataRect, x, y)) { OpenData(); return; }
+                if (Hit(SettingsUpdateRect, x, y) && !_checkingUpdate && !_busy && !_refreshing) { _ = CheckForUpdatesAsync(true); return; }
             }
             if (y < 66 && e.Clicks >= 2) { ToggleMaximize(); return; }
             if (WindowState == FormWindowState.Normal && (y < 66 || x < SidebarW))
@@ -764,7 +893,7 @@ internal sealed class MainFormV4 : Form
         else if (_hoverSettingsNav) Theme.FillRound(g, Theme.Hex("#29494A"), sr, 13);
         DrawNavIcon(g, 5, Theme.R(sr.X + 17, sr.Y + 12, 20, 20), sActive ? Mint : Theme.Hex("#B2CBC6"));
         Theme.DrawText(g, "设置", sActive ? FNavBold : FNav, sActive ? Ink : Theme.Hex("#B2CBC6"), Theme.R(sr.X + 48, sr.Y - 0.5f, 140, sr.Height), StringAlignment.Near, StringAlignment.Center, false, false);
-        Theme.DrawText(g, "v0.5.2", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "v0.6.0", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
     }
 
     private static void DrawNavIcon(Graphics g, int kind, RectangleF r, Color c)
@@ -1296,11 +1425,12 @@ internal sealed class MainFormV4 : Form
             ry += 34;
         }
         using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 482, card.Right - 24, 482);
-        Theme.DrawText(g, "数据与诊断", Theme.F(18, FontStyle.Bold), Ink, Theme.R(card.X + 36, 498, 300, 30), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "数据、更新与诊断", Theme.F(18, FontStyle.Bold), Ink, Theme.R(card.X + 36, 498, 360, 30), StringAlignment.Near, StringAlignment.Center, false, false);
         PaintSmallButton(g, SettingsLogsRect, "打开日志文件夹", _hoverSettingsLogs);
         PaintSmallButton(g, SettingsDataRect, "打开数据目录", _hoverSettingsData);
+        PaintSmallButton(g, SettingsUpdateRect, _checkingUpdate ? "检查中…" : _downloadingUpdate ? "正在更新…" : "检查更新", _hoverSettingsUpdate, enabled: !_checkingUpdate && !_busy && !_refreshing);
         using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 646, card.Right - 24, 646);
-        Theme.DrawText(g, "清场 GameClear  v0.5.2", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "清场 GameClear  v0.6.0", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "本地运行 · 不上传数据 · 可随时手动解除限制", FSmall, Muted, Theme.R(card.X + 36, 695, 620, 22), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "程序设置保存在当前用户的本地应用数据目录", FSmall, Subtle, Theme.R(card.Right - 390, 680, 354, 24), StringAlignment.Far, StringAlignment.Center, false, true);
     }

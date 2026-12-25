@@ -21,6 +21,11 @@ internal static class Program
                 Theme.Scale = Math.Clamp(g.DpiX / 96f, 1f, 3f);
             }
             AppPaths.Ensure();
+            if (SelfUpdater.IsUpdaterInvocation(args))
+            {
+                Environment.ExitCode = SelfUpdater.RunInstaller(args);
+                return;
+            }
             bool elevatedHandoff = args.Contains("--elevated-start", StringComparer.OrdinalIgnoreCase)
                 || args.Contains("--elevated-restore", StringComparer.OrdinalIgnoreCase);
             using var single = new SingleInstance();
@@ -31,6 +36,7 @@ internal static class Program
                 SingleInstance.SignalExisting();
                 return;
             }
+            if (!elevatedHandoff) SelfUpdater.CleanupOldDownloads();
             // Capture the launcher/automation host chain before UAC changes it.
             // The normal instance persists it for the elevated handoff child.
             HostProtectionContext hostContext;
@@ -48,7 +54,7 @@ internal static class Program
                     AppLog.Info("Captured launcher context for self-only protection: " + hostContext.Summary);
                 }
             }
-            AppLog.Info($"GameClear v0.5.2 starting | admin={Elevation.IsAdministrator()} | dpiScale={Theme.Scale:0.###} | pid={Environment.ProcessId} | args={string.Join(" ", args)}");
+            AppLog.Info($"GameClear v0.6.0 starting | admin={Elevation.IsAdministrator()} | dpiScale={Theme.Scale:0.###} | pid={Environment.ProcessId} | args={string.Join(" ", args)}");
             Application.Run(new MainFormV4(args, single, hostContext));
         }
         catch (Exception ex)
