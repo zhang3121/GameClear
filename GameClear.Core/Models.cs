@@ -74,6 +74,11 @@ public sealed class AppSettings
     public bool AdvancedMode { get; set; }
     /// <summary>Selections made only while Advanced Mode is on; cleared when it is turned off.</summary>
     public HashSet<string> AdvancedSelectedIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public bool SidebarCollapsed { get; set; }
+    /// <summary>User-defined left-to-right, top-to-bottom order of dashboard telemetry modules.</summary>
+    public List<string> DashboardModuleOrder { get; set; } = [];
+    /// <summary>Telemetry modules the user chose not to display.</summary>
+    public HashSet<string> HiddenDashboardModules { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool GuardRespawns { get; set; } = true;
     public string AcknowledgedSignature { get; set; } = "";
     public bool MinimizeToTrayHintShown { get; set; }

@@ -50,6 +50,7 @@ internal static class Program
             TestHostContextAndCatalog();
             TestRemoteUpdateService();
             TestAdvancedModeSafety();
+            TestHardwareTelemetry();
             TestStartGuardRestore(dummy);
             TestGuardCircuitBreaker(dummy);
             TestOneShotGuardDisabled(dummy);
@@ -166,6 +167,32 @@ internal static class Program
         var cleared = SettingsStore.Load();
         Check(!cleared.AdvancedMode && cleared.AdvancedSelectedIds.Count == 0, "normal settings remain default-off with no advanced selections");
         Console.WriteLine($"  Default scan: {normalScan.Programs.Count} rows, {candidates.Count} advanced-unlockable, {permanentIds.Count} permanently locked. Example unlocked: {chosen.DisplayName}.");
+    }
+
+    private static void TestHardwareTelemetry()
+    {
+        Console.WriteLine();
+        Console.WriteLine("[Hardware] CPU load/frequency, optional temperature and per-fan modules");
+        _ = HardwareMetricsService.Read();
+        Thread.Sleep(1150);
+        var sample = HardwareMetricsService.Read();
+        Check(sample.CpuAvailable && !string.IsNullOrWhiteSpace(sample.CpuName), "CPU name and telemetry backend are available through Windows APIs");
+        Check(sample.CpuLoadPercent >= 0 && sample.CpuLoadPercent <= 100, "CPU utilization is bounded in percent");
+        Check(sample.CpuFrequencyMhz >= 0, "CPU frequency is reported in MHz without negative values");
+        if (sample.CpuTemperatureC is double temp) Check(temp >= 15 && temp <= 125, "CPU/thermal-zone temperature is a plausible Celsius value");
+        else Console.WriteLine("  No CPU temperature sensor was exposed on this machine; UI shows unavailable.");
+        Check(sample.Fans.All(f => !string.IsNullOrWhiteSpace(f.Id) && !string.IsNullOrWhiteSpace(f.Name)), "every detected fan gets an independent named module");
+        Check(sample.Fans.All(f => f.Rpm == null || f.Rpm >= 0), "fan RPM is either a real nonnegative reading or explicitly unavailable");
+        Check(sample.FanCount == sample.Fans.Count, "fan module count equals detected cooling devices/sensors");
+        Console.WriteLine($"  {sample.CpuName}: {sample.CpuLoadPercent:0.0}% @ {sample.CpuFrequencyMhz:0} MHz, temp={sample.CpuTemperatureC?.ToString("0") ?? "unavailable"}°C, fans={sample.Fans.Count} [{string.Join("; ", sample.Fans.Select(f => $"{f.Name}:{(f.Rpm.HasValue ? f.Rpm.Value.ToString("0") + " RPM" : "unavailable")}"))}]");
+        var prefs = new AppSettings { SchemaVersion = SettingsStore.CurrentSchemaVersion, SidebarCollapsed = true };
+        prefs.DashboardModuleOrder.AddRange(["metric:cpu_temp", "metric:cpu_load", "fan:fan-1"]);
+        prefs.HiddenDashboardModules.Add("metric:gpu_temp");
+        SettingsStore.Save(prefs);
+        var loaded = SettingsStore.Load();
+        Check(loaded.SidebarCollapsed && loaded.DashboardModuleOrder.SequenceEqual(prefs.DashboardModuleOrder), "sidebar state and custom dashboard module order persist");
+        Check(loaded.HiddenDashboardModules.Contains("metric:gpu_temp") && !loaded.HiddenDashboardModules.Contains("metric:cpu_load"), "hidden dashboard module set persists independently");
+        SettingsStore.Save(new AppSettings { SchemaVersion = SettingsStore.CurrentSchemaVersion, GuardRespawns = true });
     }
 
     private sealed class TinyHttpServer : IDisposable

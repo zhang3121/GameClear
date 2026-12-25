@@ -78,6 +78,8 @@ public static class SettingsStore
                     loaded.DisabledAutoIds = new HashSet<string>(loaded.DisabledAutoIds ?? [], StringComparer.OrdinalIgnoreCase);
                     loaded.EnabledOptionalIds = new HashSet<string>(loaded.EnabledOptionalIds ?? [], StringComparer.OrdinalIgnoreCase);
                     loaded.AdvancedSelectedIds = new HashSet<string>(loaded.AdvancedSelectedIds ?? [], StringComparer.OrdinalIgnoreCase);
+                    loaded.DashboardModuleOrder ??= [];
+                    loaded.HiddenDashboardModules = new HashSet<string>(loaded.HiddenDashboardModules ?? [], StringComparer.OrdinalIgnoreCase);
                     if (loaded.SchemaVersion is null or < CurrentSchemaVersion)
                     {
                         Migrate(loaded);

@@ -11,14 +11,17 @@ internal sealed class MainFormV4 : Form
 {
     private enum Page { Dashboard = 0, Programs = 1, History = 2, Rules = 3, Settings = 4 }
 
-    private const float SidebarW = 236f, TopY = 94f, TopH = 190f, MidY = 302f, MidH = 152f, BottomY = 472f;
+    private const float ExpandedSidebarW = 236f, CollapsedSidebarW = 76f;
+    private const float TopY = 94f, TopH = 190f, MidY = 302f, MidH = 152f, BottomH = 296f;
+    private const float MetricCardH = 144f, MetricGapX = 16f, MetricGapY = 12f;
     private const float TopGap = 16f, MinVirtualWidth = 1060f, MinVirtualHeight = 740f, MaxVirtualWidth = 1400f;
+    private float SidebarW => _settings.SidebarCollapsed ? CollapsedSidebarW : ExpandedSidebarW;
     private float VW => ClientSize.Width / Theme.Scale;
     private float VH => ClientSize.Height / Theme.Scale;
     private float MainW => Math.Clamp(VW - SidebarW - 64f, 700f, Math.Min(MaxVirtualWidth, VW - SidebarW - 32f));
     private float MainX => SidebarW + (VW - SidebarW - MainW) / 2f;
     private float MainRight => MainX + MainW;
-    private float BottomH => Math.Max(216f, VH - BottomY - 32f);
+    private float BottomY => DashboardTelemetryRows <= 0 ? MidY : MidY + DashboardTelemetryRows * (MetricCardH + MetricGapY) - MetricGapY + TopGap;
     private float PageBottom => VH - 32f;
     private float TopLeftW => Math.Clamp(MainW * 0.48f, 340f, 600f);
     private float TopRightX => MainX + TopLeftW + TopGap;
@@ -29,7 +32,8 @@ internal sealed class MainFormV4 : Form
     private RectangleF CloseRect => Theme.R(VW - 60, 10, 44, 40);
     private RectangleF MaxRect => Theme.R(VW - 104, 10, 44, 40);
     private RectangleF MinRect => Theme.R(VW - 148, 10, 44, 40);
-    private RectangleF SettingsNavRect => Theme.R(14, VH - 84, 208, 44);
+    private RectangleF SettingsNavRect => Theme.R(_settings.SidebarCollapsed ? 12 : 14, VH - 84, _settings.SidebarCollapsed ? 52 : 208, 44);
+    private RectangleF SidebarToggleRect => _settings.SidebarCollapsed ? Theme.R(44, 23, 28, 28) : Theme.R(SidebarW - 40, 23, 28, 28);
     private RectangleF ActionRect => Theme.R(MainX + 24, TopY + 132, 188, 42);
     private RectangleF GuardOptionRect(bool sustained)
     {
@@ -40,6 +44,7 @@ internal sealed class MainFormV4 : Form
     private RectangleF ViewAllRect => Theme.R(MainX + SummaryW - 128, BottomY + 15, 104, 30);
     private RectangleF RefreshRect => Theme.R(MainRight - 122, 98, 98, 34);
     private RectangleF SelectAllRect => Theme.R(MainRight - 250, 98, 118, 34);
+    private RectangleF CustomizeModulesRect => Theme.R(VW - 280, 30, 124, 36);
     private RectangleF HistoryLogsRect => Theme.R(MainRight - 334, 108, 146, 38);
     private RectangleF HistoryDataRect => Theme.R(MainRight - 176, 108, 150, 38);
     private RectangleF SettingsLogsRect => Theme.R(MainX + 36, 572, 170, 42);
@@ -55,6 +60,7 @@ internal sealed class MainFormV4 : Form
     private static readonly Font FNav = Theme.F(16.5f), FNavBold = Theme.F(16.5f, FontStyle.Bold), FTitle = Theme.F(26, FontStyle.Bold);
     private static readonly Font FCardLabel = Theme.F(14), FBig = Theme.F(32, FontStyle.Bold), FCardValue = Theme.F(31, FontStyle.Bold), FCardUnit = Theme.F(15, FontStyle.Bold);
     private static readonly Font FSub = Theme.F(14), FCardSub = Theme.F(12.5f), FListName = Theme.F(15, FontStyle.Bold), FListSmall = Theme.F(12), FButton = Theme.F(15, FontStyle.Bold), FRowBold = Theme.F(13.5f, FontStyle.Bold);
+    private static readonly Font FBrand = Theme.F(20, FontStyle.Bold), FBrandTag = Theme.F(8.5f, FontStyle.Bold), FPageTitle = Theme.F(25, FontStyle.Bold);
 
     private readonly string[] _args;
     private readonly AppSettings _settings;
@@ -72,6 +78,8 @@ internal sealed class MainFormV4 : Form
     private ScanSnapshot _scan = new();
     private MemorySnapshot _memory;
     private GpuSnapshot _gpu = GpuSnapshot.Unavailable;
+    private HardwareSnapshot _hardware = HardwareSnapshot.Unavailable;
+    private bool _hardwareRefreshing;
     private string _powerName = "高性能";
     private StartResult? _lastStart;
     private RestoreResult? _lastRestore;
@@ -93,6 +101,9 @@ internal sealed class MainFormV4 : Form
     private Point _dragStartCursor, _dragStartLocation;
     private bool _hoverClose, _hoverMin, _hoverAction, _hoverViewAll, _hoverSettingsNav, _hoverRefresh, _hoverSelectAll, _hoverSettingsAdvanced;
     private bool _hoverMax;
+    private bool _hoverSidebarToggle, _hoverCustomizeModules, _hoverDashboardScroll;
+    private bool _draggingDashboardScroll;
+    private float _dashboardScroll, _dashboardScrollThumbGrab;
     private bool _hoverHistoryLogs, _hoverHistoryData, _hoverSettingsLogs, _hoverSettingsData, _hoverSettingsGuard;
     private bool _hoverSettingsUpdate, _checkingUpdate, _downloadingUpdate;
     private DateTime _lastUpdateCheckUtc = DateTime.MinValue;
@@ -154,7 +165,7 @@ internal sealed class MainFormV4 : Form
 
     private static Rectangle P(float x, float y, float w, float h) => new((int)Math.Round(x * Theme.Scale), (int)Math.Round(y * Theme.Scale), (int)Math.Round(w * Theme.Scale), (int)Math.Round(h * Theme.Scale));
     private static bool Hit(RectangleF r, float x, float y) => x >= r.X && x <= r.Right && y >= r.Y && y <= r.Bottom;
-    private static RectangleF NavRect(int i) => Theme.R(14, 112 + i * 53, 208, 46);
+    private RectangleF NavRect(int i) => Theme.R(_settings.SidebarCollapsed ? 12 : 14, 112 + i * 53, _settings.SidebarCollapsed ? 52 : 208, 46);
     private static Color A(Color c, int alpha) => Color.FromArgb(Math.Clamp(alpha, 0, 255), c);
 
     protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ClassStyle |= 0x20000; return cp; } }
@@ -202,6 +213,7 @@ internal sealed class MainFormV4 : Form
     {
         base.OnShown(e);
         _ = RefreshMetricsAsync();
+        _ = RefreshHardwareAsync();
         if (!_startQueued && (_args.Contains("--elevated-start") || _args.Contains("--elevated-restore")))
         {
             _startQueued = true;
@@ -242,12 +254,26 @@ internal sealed class MainFormV4 : Form
         catch { }
     }
 
+    private async Task RefreshHardwareAsync()
+    {
+        if (_hardwareRefreshing || IsDisposed) return;
+        _hardwareRefreshing = true;
+        try
+        {
+            var sample = await Task.Run(HardwareMetricsService.Read);
+            if (!IsDisposed) { _hardware = sample; Invalidate(); }
+        }
+        catch (Exception ex) { AppLog.Warn("Hardware refresh skipped: " + ex.Message); }
+        finally { _hardwareRefreshing = false; }
+    }
+
     private void OnTick()
     {
         try
         {
             _memory = NativeMethods.ReadMemory();
             _gpu = MetricsService.ReadGpu();
+            _ = RefreshHardwareAsync();
             UpdateTray();
             Invalidate();
             if (_lastUpdateCheckUtc != DateTime.MinValue && (DateTime.UtcNow - _lastUpdateCheckUtc).TotalHours >= 6 && CanEdit && !_checkingUpdate)
@@ -698,6 +724,7 @@ internal sealed class MainFormV4 : Form
         base.OnResize(e);
         _hoverRow = -1;
         _programScroll = Math.Clamp(_programScroll, 0, Math.Max(0, _scan.Programs.Count - VisibleProgramRows()));
+        _dashboardScroll = Math.Clamp(_dashboardScroll, 0, DashboardMaxScroll);
         Invalidate();
     }
 
@@ -763,6 +790,133 @@ internal sealed class MainFormV4 : Form
         return idx;
     }
 
+    // ------------------------------------------------------------------ dashboard modules
+    private static readonly (string Id, string Title)[] FixedDashboardModules =
+    [
+        ("metric:memory", "物理内存"),
+        ("metric:cpu_load", "CPU 占用率"),
+        ("metric:cpu_freq", "CPU 频率"),
+        ("metric:cpu_temp", "CPU 温度"),
+        ("metric:gpu_util", "显卡占用率"),
+        ("metric:gpu_vram", "专用显存"),
+        ("metric:gpu_temp", "显卡温度")
+    ];
+
+    private List<(string Id, string Title)> AvailableDashboardModules()
+    {
+        var modules = FixedDashboardModules.ToList();
+        foreach (var fan in _hardware.Fans)
+        {
+            string id = "fan:" + fan.Id;
+            if (modules.Any(m => string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase))) continue;
+            modules.Add((id, fan.Name));
+        }
+        return modules;
+    }
+
+    private List<(string Id, string Title)> OrderedDashboardModules()
+    {
+        var available = AvailableDashboardModules();
+        var byId = available.ToDictionary(m => m.Id, m => m.Title, StringComparer.OrdinalIgnoreCase);
+        var ordered = new List<(string Id, string Title)>();
+        foreach (string id in _settings.DashboardModuleOrder ?? [])
+        {
+            if (!byId.TryGetValue(id, out string? title) || ordered.Any(m => string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase))) continue;
+            ordered.Add((id, title));
+        }
+        foreach (var item in available)
+            if (!ordered.Any(m => string.Equals(m.Id, item.Id, StringComparison.OrdinalIgnoreCase))) ordered.Add(item);
+        return ordered;
+    }
+
+    private List<(string Id, string Title)> VisibleDashboardModules()
+    {
+        return OrderedDashboardModules().Where(m => !_settings.HiddenDashboardModules.Contains(m.Id)).ToList();
+    }
+
+    private int DashboardTelemetryRows
+    {
+        get
+        {
+            int visible = VisibleDashboardModules().Count;
+            return visible == 0 ? 0 : (visible + 3) / 4;
+        }
+    }
+
+    private float DashboardContentBottom => BottomY + BottomH;
+    private float DashboardViewportHeight => PageBottom - MidY;
+    private float DashboardMaxScroll => Math.Max(0, DashboardContentBottom - PageBottom);
+
+    private (RectangleF Track, RectangleF Thumb, float Max) DashboardScrollGeometry()
+    {
+        float max = DashboardMaxScroll;
+        if (_page != Page.Dashboard || max <= 0.5f) return (RectangleF.Empty, RectangleF.Empty, 0);
+        float trackHeight = Math.Max(80, DashboardViewportHeight - 8);
+        var track = Theme.R(MainRight - 4, MidY + 4, 8, trackHeight);
+        float contentSpan = Math.Max(DashboardViewportHeight, DashboardContentBottom - MidY);
+        float thumbHeight = Math.Max(46f, track.Height * DashboardViewportHeight / contentSpan);
+        float range = Math.Max(0, track.Height - thumbHeight);
+        float fraction = Math.Clamp(_dashboardScroll / max, 0f, 1f);
+        return (track, new RectangleF(track.X, track.Y + range * fraction, track.Width, thumbHeight), max);
+    }
+
+    private bool IsDashboardScrollHit(float x, float y)
+    {
+        var geometry = DashboardScrollGeometry();
+        if (geometry.Max <= 0.5f) return false;
+        return x >= geometry.Track.X - 12 && x <= geometry.Track.Right + 12 && y >= geometry.Track.Y - 4 && y <= geometry.Track.Bottom + 4;
+    }
+
+    private void ScrollDashboardFromThumbTop(float thumbTop, RectangleF track, RectangleF thumb, float max)
+    {
+        float range = track.Height - thumb.Height;
+        float fraction = range <= 0 ? 0 : Math.Clamp((thumbTop - track.Y) / range, 0f, 1f);
+        float next = fraction * max;
+        if (Math.Abs(next - _dashboardScroll) < 0.25f) return;
+        _dashboardScroll = Math.Clamp(next, 0, max);
+        Invalidate();
+    }
+
+    private void BeginDashboardScrollDrag(float y)
+    {
+        var geometry = DashboardScrollGeometry();
+        if (geometry.Max <= 0.5f) return;
+        _dashboardScrollThumbGrab = y >= geometry.Thumb.Top && y <= geometry.Thumb.Bottom
+            ? y - geometry.Thumb.Y
+            : geometry.Thumb.Height / 2f;
+        _dashboardScrollThumbGrab = Math.Clamp(_dashboardScrollThumbGrab, 0, geometry.Thumb.Height);
+        _draggingDashboardScroll = true;
+        _hoverDashboardScroll = true;
+        Capture = true;
+        Cursor = Cursors.SizeNS;
+        float top = Math.Clamp(y - _dashboardScrollThumbGrab, geometry.Track.Y, geometry.Track.Bottom - geometry.Thumb.Height);
+        ScrollDashboardFromThumbTop(top, geometry.Track, geometry.Thumb, geometry.Max);
+        Invalidate();
+    }
+
+    private void ToggleSidebar()
+    {
+        _settings.SidebarCollapsed = !_settings.SidebarCollapsed;
+        SettingsStore.Save(_settings);
+        _hoverNav = -1; _hoverRow = -1; _hoverSidebarToggle = false; _hoverCustomizeModules = false;
+        _dashboardScroll = 0;
+        AppLog.Info("Sidebar collapsed=" + _settings.SidebarCollapsed);
+        Invalidate();
+    }
+
+    private void CustomizeDashboardModules()
+    {
+        using var dialog = new DashboardLayoutDialog(OrderedDashboardModules(), _settings.HiddenDashboardModules, AvailableDashboardModules());
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        _settings.DashboardModuleOrder = dialog.ModuleOrder;
+        _settings.HiddenDashboardModules = new HashSet<string>(dialog.HiddenModules, StringComparer.OrdinalIgnoreCase);
+        SettingsStore.Save(_settings);
+        _dashboardScroll = 0;
+        _notice = "";
+        AppLog.Info("Dashboard modules updated: visible=" + string.Join(",", OrderedDashboardModules().Where(m => !_settings.HiddenDashboardModules.Contains(m.Id)).Select(m => m.Id)));
+        Invalidate();
+    }
+
     private (RectangleF Track, RectangleF Thumb, int Max) ProgramScrollGeometry()
     {
         int visible = VisibleProgramRows();
@@ -817,6 +971,18 @@ internal sealed class MainFormV4 : Form
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
+        if (_draggingDashboardScroll)
+        {
+            float pointerY = e.Y / Theme.Scale;
+            var geometry = DashboardScrollGeometry();
+            if (geometry.Max > 0.5f)
+            {
+                float top = Math.Clamp(pointerY - _dashboardScrollThumbGrab, geometry.Track.Y, geometry.Track.Bottom - geometry.Thumb.Height);
+                ScrollDashboardFromThumbTop(top, geometry.Track, geometry.Thumb, geometry.Max);
+            }
+            Cursor = Cursors.SizeNS;
+            return;
+        }
         if (_draggingProgramScroll)
         {
             float pointerY = e.Y / Theme.Scale;
@@ -848,6 +1014,8 @@ internal sealed class MainFormV4 : Form
         int nav = -1; for (int i = 0; i < 4; i++) if (Hit(NavRect(i), x, y)) nav = i;
         bool hc = Hit(CloseRect, x, y), hm = Hit(MinRect, x, y), hx = Hit(MaxRect, x, y);
         bool hs = Hit(SettingsNavRect, x, y);
+        bool hside = Hit(SidebarToggleRect, x, y);
+        bool hcustom = _page == Page.Dashboard && Hit(CustomizeModulesRect, x, y);
         bool ha = _page == Page.Dashboard && Hit(ActionRect, x, y) && !_busy;
         int hgo = -1;
         if (_page == Page.Dashboard && CanEdit)
@@ -855,7 +1023,7 @@ internal sealed class MainFormV4 : Form
             if (Hit(GuardOptionRect(false), x, y)) hgo = 0;
             else if (Hit(GuardOptionRect(true), x, y)) hgo = 1;
         }
-        bool hv = _page == Page.Dashboard && Hit(ViewAllRect, x, y);
+        bool hv = _page == Page.Dashboard && y >= MidY && y <= PageBottom && Hit(ViewAllRect, x, y + _dashboardScroll);
         bool hr = _page == Page.Programs && Hit(RefreshRect, x, y) && !_busy && !_refreshing;
         bool hslAll = _page == Page.Programs && Hit(SelectAllRect, x, y) && !_busy && !_refreshing;
         bool hhl = _page == Page.History && Hit(HistoryLogsRect, x, y), hhd = _page == Page.History && Hit(HistoryDataRect, x, y);
@@ -865,16 +1033,17 @@ internal sealed class MainFormV4 : Form
         int hrw = _refreshing ? -1 : ProgramIndexAt(x, y);
         if (hrw >= 0 && _scan.Programs[hrw].Locked) hrw = -1;
         bool hps = IsProgramScrollHit(x, y);
-        bool changed = nav != _hoverNav || hc != _hoverClose || hm != _hoverMin || hx != _hoverMax || hs != _hoverSettingsNav || ha != _hoverAction || hgo != _hoverGuardOption || hv != _hoverViewAll || hr != _hoverRefresh || hslAll != _hoverSelectAll || hps != _hoverProgramScroll || hhl != _hoverHistoryLogs || hhd != _hoverHistoryData || hsl != _hoverSettingsLogs || hsd != _hoverSettingsData || hsg != _hoverSettingsGuard || hadv != _hoverSettingsAdvanced || hup != _hoverSettingsUpdate || hrw != _hoverRow;
-        _hoverNav = nav; _hoverClose = hc; _hoverMin = hm; _hoverMax = hx; _hoverSettingsNav = hs; _hoverAction = ha; _hoverGuardOption = hgo; _hoverViewAll = hv; _hoverRefresh = hr; _hoverSelectAll = hslAll; _hoverProgramScroll = hps; _hoverHistoryLogs = hhl; _hoverHistoryData = hhd; _hoverSettingsLogs = hsl; _hoverSettingsData = hsd; _hoverSettingsGuard = hsg; _hoverSettingsAdvanced = hadv; _hoverSettingsUpdate = hup; _hoverRow = hrw;
-        Cursor = hps ? Cursors.SizeNS : (nav >= 0 || hc || hm || hx || hs || ha || hgo >= 0 || hv || hr || hslAll || hhl || hhd || hsl || hsd || hsg || hadv || hup || hrw >= 0) ? Cursors.Hand : Cursors.Default;
+        bool hds = IsDashboardScrollHit(x, y);
+        bool changed = nav != _hoverNav || hc != _hoverClose || hm != _hoverMin || hx != _hoverMax || hs != _hoverSettingsNav || hside != _hoverSidebarToggle || hcustom != _hoverCustomizeModules || hds != _hoverDashboardScroll || ha != _hoverAction || hgo != _hoverGuardOption || hv != _hoverViewAll || hr != _hoverRefresh || hslAll != _hoverSelectAll || hps != _hoverProgramScroll || hhl != _hoverHistoryLogs || hhd != _hoverHistoryData || hsl != _hoverSettingsLogs || hsd != _hoverSettingsData || hsg != _hoverSettingsGuard || hadv != _hoverSettingsAdvanced || hup != _hoverSettingsUpdate || hrw != _hoverRow;
+        _hoverNav = nav; _hoverClose = hc; _hoverMin = hm; _hoverMax = hx; _hoverSettingsNav = hs; _hoverSidebarToggle = hside; _hoverCustomizeModules = hcustom; _hoverDashboardScroll = hds; _hoverAction = ha; _hoverGuardOption = hgo; _hoverViewAll = hv; _hoverRefresh = hr; _hoverSelectAll = hslAll; _hoverProgramScroll = hps; _hoverHistoryLogs = hhl; _hoverHistoryData = hhd; _hoverSettingsLogs = hsl; _hoverSettingsData = hsd; _hoverSettingsGuard = hsg; _hoverSettingsAdvanced = hadv; _hoverSettingsUpdate = hup; _hoverRow = hrw;
+        Cursor = (hps || hds) ? Cursors.SizeNS : (nav >= 0 || hc || hm || hx || hs || hside || hcustom || ha || hgo >= 0 || hv || hr || hslAll || hhl || hhd || hsl || hsd || hsg || hadv || hup || hrw >= 0) ? Cursors.Hand : Cursors.Default;
         if (changed) Invalidate();
         base.OnMouseMove(e);
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
-        _hoverNav = -1; _hoverRow = -1; _hoverGuardOption = -1; _hoverClose = _hoverMin = _hoverMax = _hoverAction = _hoverViewAll = _hoverSettingsNav = _hoverRefresh = _hoverSelectAll = _hoverProgramScroll = false;
+        _hoverNav = -1; _hoverRow = -1; _hoverGuardOption = -1; _hoverClose = _hoverMin = _hoverMax = _hoverAction = _hoverViewAll = _hoverSettingsNav = _hoverRefresh = _hoverSelectAll = _hoverProgramScroll = _hoverSidebarToggle = _hoverCustomizeModules = _hoverDashboardScroll = false;
         _hoverHistoryLogs = _hoverHistoryData = _hoverSettingsLogs = _hoverSettingsData = _hoverSettingsGuard = _hoverSettingsAdvanced = _hoverSettingsUpdate = false;
         Invalidate(); base.OnMouseLeave(e);
     }
@@ -887,14 +1056,17 @@ internal sealed class MainFormV4 : Form
             if (Hit(CloseRect, x, y)) { Close(); return; }
             if (Hit(MinRect, x, y)) { MinimizeToTaskbar(true); return; }
             if (Hit(MaxRect, x, y)) { ToggleMaximize(); return; }
+            if (Hit(SidebarToggleRect, x, y)) { ToggleSidebar(); return; }
             for (int i = 0; i < 4; i++) if (Hit(NavRect(i), x, y)) { SwitchPage((Page)i); return; }
             if (Hit(SettingsNavRect, x, y)) { SwitchPage(Page.Settings); return; }
             if (_page == Page.Dashboard)
             {
+                if (Hit(CustomizeModulesRect, x, y)) { CustomizeDashboardModules(); return; }
                 if (Hit(ActionRect, x, y) && !_busy) { _ = HandlePrimaryAsync(); return; }
                 if (Hit(GuardOptionRect(false), x, y)) { SetGuard(false); return; }
                 if (Hit(GuardOptionRect(true), x, y)) { SetGuard(true); return; }
-                if (Hit(ViewAllRect, x, y)) { SwitchPage(Page.Programs); return; }
+                if (IsDashboardScrollHit(x, y)) { BeginDashboardScrollDrag(y); return; }
+                if (y >= MidY && Hit(ViewAllRect, x, y + _dashboardScroll)) { SwitchPage(Page.Programs); return; }
             }
             else if (_page == Page.Programs)
             {
@@ -932,6 +1104,16 @@ internal sealed class MainFormV4 : Form
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
+        if (_draggingDashboardScroll)
+        {
+            _draggingDashboardScroll = false;
+            Capture = false;
+            _hoverDashboardScroll = IsDashboardScrollHit(e.X / Theme.Scale, e.Y / Theme.Scale);
+            Cursor = _hoverDashboardScroll ? Cursors.SizeNS : Cursors.Default;
+            Invalidate();
+            base.OnMouseUp(e);
+            return;
+        }
         if (_draggingProgramScroll)
         {
             _draggingProgramScroll = false;
@@ -956,6 +1138,11 @@ internal sealed class MainFormV4 : Form
 
     protected override void OnMouseWheel(MouseEventArgs e)
     {
+        if (_page == Page.Dashboard && DashboardMaxScroll > 0.5f)
+        {
+            _dashboardScroll = Math.Clamp(_dashboardScroll - Math.Sign(e.Delta) * 72f, 0, DashboardMaxScroll);
+            Invalidate();
+        }
         if (_page == Page.Programs)
         {
             int max = Math.Max(0, _scan.Programs.Count - VisibleProgramRows());
@@ -981,7 +1168,7 @@ internal sealed class MainFormV4 : Form
         using (var bg = new LinearGradientBrush(Theme.R(0, 0, VW, VH), BgA, BgB, 90f)) g.FillRectangle(bg, Theme.R(0, 0, VW, VH));
         PaintSidebar(g);
         string title = _page switch { Page.Dashboard => "仪表盘", Page.Programs => "清场清单", Page.History => "运行记录", Page.Rules => "清场规则", _ => "设置" };
-        Theme.DrawText(g, title, FTitle, Ink, Theme.R(MainX, 28, 360, 42), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, title, FPageTitle, Ink, Theme.R(MainX, 29, Math.Min(360, Math.Max(120, MainW / 2)), 40), StringAlignment.Near, StringAlignment.Center, false, false);
         if (_page == Page.Dashboard) PaintDashboard(g);
         else if (_page == Page.Programs) PaintPrograms(g);
         else if (_page == Page.History) PaintHistory(g);
@@ -992,17 +1179,22 @@ internal sealed class MainFormV4 : Form
 
     private void PaintSidebar(Graphics g)
     {
+        bool collapsed = _settings.SidebarCollapsed;
         using (var sb = new LinearGradientBrush(Theme.R(0, 0, SidebarW, VH), SideA, SideB, 90f)) g.FillRectangle(sb, Theme.R(0, 0, SidebarW, VH));
         using (var line = new Pen(A(Color.White, 16), 1f)) g.DrawLine(line, SidebarW - 0.5f, 18, SidebarW - 0.5f, VH - 18);
-        var logo = Theme.R(26, 24, 36, 36);
+        // Compact brand: stays in the upper-left and occupies less than half the expanded sidebar width.
+        var logo = collapsed ? Theme.R(10, 23, 26, 26) : Theme.R(22, 22, 26, 26);
         using (var grad = new LinearGradientBrush(logo, Theme.Hex("#7BFFD6"), Theme.Hex("#1AC7C5"), 45f))
-        using (var path = Theme.Round(logo, 11)) g.FillPath(grad, path);
+        using (var path = Theme.Round(logo, 9)) g.FillPath(grad, path);
         using (var bolt = new SolidBrush(Theme.Hex("#06201B")))
         {
-            g.FillPolygon(bolt, new[] { new PointF(50f, 28f), new PointF(35f, 44.5f), new PointF(43.5f, 44.5f), new PointF(40f, 56f), new PointF(55f, 39f), new PointF(46.5f, 39f) });
+            g.FillPolygon(bolt, new[] { new PointF(logo.X + 17.3f, logo.Y + 2.9f), new PointF(logo.X + 6.5f, logo.Y + 14.8f), new PointF(logo.X + 12.6f, logo.Y + 14.8f), new PointF(logo.X + 10.1f, logo.Y + 23.1f), new PointF(logo.X + 20.9f, logo.Y + 10.8f), new PointF(logo.X + 15.0f, logo.Y + 10.8f) });
         }
-        Theme.DrawText(g, "清场", Theme.F(25, FontStyle.Bold), Ink, Theme.R(74, 17, 130, 32), StringAlignment.Near, StringAlignment.Center, false, false);
-        Theme.DrawText(g, "G A M E C L E A R", Theme.F(10.5f, FontStyle.Bold), Theme.Hex("#7CCFC1"), Theme.R(75, 46, 150, 15), StringAlignment.Near, StringAlignment.Center, false, false);
+        if (!collapsed)
+        {
+            Theme.DrawText(g, "清场", FBrand, Ink, Theme.R(58, 16, 110, 28), StringAlignment.Near, StringAlignment.Center, false, false);
+            Theme.DrawText(g, "GAMECLEAR", FBrandTag, Theme.Hex("#7CCFC1"), Theme.R(59, 42, 110, 14), StringAlignment.Near, StringAlignment.Center, false, true);
+        }
         string[] labels = ["仪表盘", "清场清单", "运行记录", "清场规则"];
         for (int i = 0; i < labels.Length; i++)
         {
@@ -1011,17 +1203,28 @@ internal sealed class MainFormV4 : Form
             if (active) { Theme.FillRound(g, Theme.Hex("#3B5657"), r, 13); Theme.StrokeRound(g, A(Color.White, 26), RectangleF.Inflate(r, -0.5f, -0.5f), 13, 1f); }
             else if (_hoverNav == i) Theme.FillRound(g, Theme.Hex("#29494A"), r, 13);
             Color fg = active ? Ink : Theme.Hex("#B2CBC6");
-            DrawNavIcon(g, i, Theme.R(r.X + 17, r.Y + 13, 20, 20), active ? Mint : fg);
-            Theme.DrawText(g, labels[i], active ? FNavBold : FNav, fg, Theme.R(r.X + 48, r.Y - 0.5f, 148, r.Height), StringAlignment.Near, StringAlignment.Center, false, false);
+            float iconX = collapsed ? r.X + (r.Width - 20) / 2f : r.X + 17;
+            DrawNavIcon(g, i, Theme.R(iconX, r.Y + 13, 20, 20), active ? Mint : fg);
+            if (!collapsed) Theme.DrawText(g, labels[i], active ? FNavBold : FNav, fg, Theme.R(r.X + 48, r.Y - 0.5f, 148, r.Height), StringAlignment.Near, StringAlignment.Center, false, false);
         }
         // Bottom utility route: only real controls are shown.
         var sr = SettingsNavRect;
         bool sActive = _page == Page.Settings;
         if (sActive) { Theme.FillRound(g, Theme.Hex("#3B5657"), sr, 13); Theme.StrokeRound(g, A(Color.White, 26), RectangleF.Inflate(sr, -0.5f, -0.5f), 13, 1f); }
         else if (_hoverSettingsNav) Theme.FillRound(g, Theme.Hex("#29494A"), sr, 13);
-        DrawNavIcon(g, 4, Theme.R(sr.X + 17, sr.Y + 12, 20, 20), sActive ? Mint : Theme.Hex("#B2CBC6"));
-        Theme.DrawText(g, "设置", sActive ? FNavBold : FNav, sActive ? Ink : Theme.Hex("#B2CBC6"), Theme.R(sr.X + 48, sr.Y - 0.5f, 140, sr.Height), StringAlignment.Near, StringAlignment.Center, false, false);
-        Theme.DrawText(g, "v0.7.1", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
+        float settingsIconX = collapsed ? sr.X + (sr.Width - 20) / 2f : sr.X + 17;
+        DrawNavIcon(g, 4, Theme.R(settingsIconX, sr.Y + 12, 20, 20), sActive ? Mint : Theme.Hex("#B2CBC6"));
+        if (!collapsed) Theme.DrawText(g, "设置", sActive ? FNavBold : FNav, sActive ? Ink : Theme.Hex("#B2CBC6"), Theme.R(sr.X + 48, sr.Y - 0.5f, 140, sr.Height), StringAlignment.Near, StringAlignment.Center, false, false);
+        if (!collapsed) Theme.DrawText(g, "v0.8.0", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
+        // Real collapse / expand control in the upper-left rail.
+        var toggle = SidebarToggleRect;
+        if (_hoverSidebarToggle) Theme.FillRound(g, Theme.Hex("#29494A"), toggle, 9);
+        using (var tp = new Pen(_hoverSidebarToggle ? Mint : Theme.Hex("#9DB8B3"), 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+        {
+            float tx = toggle.X + toggle.Width / 2f, ty = toggle.Y + toggle.Height / 2f;
+            if (collapsed) g.DrawLines(tp, new[] { new PointF(tx - 2.5f, ty - 4.5f), new PointF(tx + 2.5f, ty), new PointF(tx - 2.5f, ty + 4.5f) });
+            else g.DrawLines(tp, new[] { new PointF(tx + 2.5f, ty - 4.5f), new PointF(tx - 2.5f, ty), new PointF(tx + 2.5f, ty + 4.5f) });
+        }
     }
 
     private static void DrawNavIcon(Graphics g, int kind, RectangleF r, Color c)
@@ -1089,13 +1292,26 @@ internal sealed class MainFormV4 : Form
     private void PaintDashboard(Graphics g)
     {
         // Subtle live indicator in the header, clear of the window buttons.
-        using (var live = new SolidBrush(_gpu.Available ? Mint : Subtle)) g.FillEllipse(live, VW - 382, 45, 6, 6);
-        Theme.DrawText(g, "实时监测 · 每秒刷新", FSmall, Muted, Theme.R(VW - 368, 32, 188, 32), StringAlignment.Far, StringAlignment.Center, false, false);
+        bool liveData = _gpu.Available || _hardware.CpuAvailable;
+        using (var live = new SolidBrush(liveData ? Mint : Subtle)) g.FillEllipse(live, VW - 452, 45, 6, 6);
+        Theme.DrawText(g, "实时监测 · 每秒刷新", FSmall, Muted, Theme.R(VW - 438, 32, 148, 32), StringAlignment.Far, StringAlignment.Center, false, false);
+        PaintSmallButton(g, CustomizeModulesRect, "自定义模块", _hoverCustomizeModules);
         PaintSessionCard(g);
         PaintStrategyCard(g);
+        var state = g.Save();
+        g.SetClip(Theme.R(0, MidY - 1, VW, PageBottom - MidY + 2), CombineMode.Intersect);
+        g.TranslateTransform(0, -_dashboardScroll, MatrixOrder.Append);
         PaintMetricCards(g);
         PaintSummaryCard(g);
         PaintHardwareCard(g);
+        g.Restore(state);
+        var scrollbar = DashboardScrollGeometry();
+        if (scrollbar.Max > 0.5f)
+        {
+            Theme.FillRound(g, Theme.Hex("#1C3637"), scrollbar.Track, 4);
+            Color thumbColor = _draggingDashboardScroll ? Mint : _hoverDashboardScroll ? Theme.Hex("#99DDCC") : Theme.Hex("#70A99E");
+            Theme.FillRound(g, thumbColor, scrollbar.Thumb, 4);
+        }
     }
 
     private (string title, string desc, string action, PrimaryVisualMode mode, Color accent) SessionStateInfo()
@@ -1213,24 +1429,77 @@ internal sealed class MainFormV4 : Form
 
     private void PaintMetricCards(Graphics g)
     {
-        float gap = 16f, w = (MainW - gap * 3) / 4f;
-        double totalGb = _memory.TotalBytes / 1073741824.0, availGb = _memory.AvailableBytes / 1073741824.0;
-        double usedGb = Math.Max(0, totalGb - availGb);
-        float memPct = totalGb > 0 ? (float)(usedGb / totalGb) : 0;
-        string memSub = _memory.TotalBytes > 0 ? (w < 190 ? $"可用 {availGb:0.0} GB" : $"已用 {usedGb:0.0} GB · 可用 {availGb:0.0} GB") : "正在读取…";
-        Color memColor = memPct > 0.9 ? Red : Purple;
-        PaintMetric(g, MainX, MidY, w, MidH, "物理内存", $"{memPct * 100:0}%", memSub, memPct, memColor);
-        string gpuValue = _gpu.Available ? $"{_gpu.Utilization:0}%" : "—";
-        string gpuSub = _gpu.Available ? "RTX 独立显卡实时占用" : "未检测到 NVIDIA 显卡";
-        PaintMetric(g, MainX + (w + gap), MidY, w, MidH, "显卡占用率", gpuValue, gpuSub, _gpu.Available ? (float)Math.Clamp(_gpu.Utilization / 100.0, 0, 1) : 0, Theme.Hex("#4FC3F7"));
-        string vramValue = _gpu.Available ? $"{_gpu.UsedMb / 1024.0:0.0} GB" : "—";
-        string vramSub = _gpu.Available ? $"共 {_gpu.TotalMb / 1024.0:0.0} GB · 空闲 {_gpu.FreeMb / 1024.0:0.0} GB" : "显存数据不可用";
-        float vramFrac = _gpu.Available && _gpu.TotalMb > 0 ? (float)(_gpu.UsedMb / _gpu.TotalMb) : 0;
-        PaintMetric(g, MainX + (w + gap) * 2, MidY, w, MidH, "专用显存", vramValue, vramSub, vramFrac, vramFrac > 0.86 ? Orange : Mint);
-        string tempValue = _gpu.Available ? $"{_gpu.TemperatureC:0}°C" : "—";
-        string tempSub = _gpu.Available ? (_gpu.PowerW > 0 ? $"显卡功耗 {_gpu.PowerW:0.0} W" : "GPU 核心温度") : "温度数据不可用";
-        Color tempColor = _gpu.TemperatureC >= 84 ? Red : _gpu.TemperatureC >= 74 ? Orange : Theme.Hex("#FFCE73");
-        PaintMetric(g, MainX + (w + gap) * 3, MidY, w, MidH, "显卡温度", tempValue, tempSub, _gpu.Available ? (float)Math.Clamp(_gpu.TemperatureC / 100.0, 0, 1) : 0, tempColor);
+        var modules = VisibleDashboardModules();
+        if (modules.Count == 0)
+        {
+            Theme.DrawText(g, "所有监测模块都已隐藏。点击右上角「自定义模块」可重新显示。", FSub, Muted, Theme.R(MainX, MidY + 24, MainW, 36), StringAlignment.Center, StringAlignment.Center, false, true);
+            return;
+        }
+        float gap = MetricGapX, w = (MainW - gap * 3) / 4f, h = MetricCardH;
+        for (int i = 0; i < modules.Count; i++)
+        {
+            string id = modules[i].Id;
+            float x = MainX + (i % 4) * (w + gap), y = MidY + (i / 4) * (h + MetricGapY);
+            switch (id)
+            {
+                case "metric:memory":
+                {
+                    double totalGb = _memory.TotalBytes / 1073741824.0, availGb = _memory.AvailableBytes / 1073741824.0;
+                    double usedGb = Math.Max(0, totalGb - availGb);
+                    float memPct = totalGb > 0 ? (float)(usedGb / totalGb) : 0;
+                    string sub = _memory.TotalBytes > 0 ? $"已用 {usedGb:0.0} GB · 可用 {availGb:0.0} GB" : "正在读取…";
+                    PaintMetric(g, x, y, w, h, "物理内存", $"{memPct * 100:0}%", sub, memPct, memPct > 0.9 ? Red : Purple);
+                    break;
+                }
+                case "metric:cpu_load":
+                {
+                    bool ok = _hardware.CpuAvailable;
+                    PaintMetric(g, x, y, w, h, "CPU 占用率", ok ? $"{_hardware.CpuLoadPercent:0}%" : "—", ok ? "全核实时负载" : "正在读取 CPU 指标…", ok ? (float)Math.Clamp(_hardware.CpuLoadPercent / 100.0, 0, 1) : 0, Theme.Hex("#5B9AFF"));
+                    break;
+                }
+                case "metric:cpu_freq":
+                {
+                    bool ok = _hardware.CpuAvailable && _hardware.CpuFrequencyMhz > 0;
+                    PaintMetric(g, x, y, w, h, "CPU 频率", ok ? $"{_hardware.CpuFrequencyMhz / 1000.0:0.00} GHz" : "—", ok ? "Windows 当前报告频率" : "频率数据不可用", ok ? (float)Math.Clamp(_hardware.CpuFrequencyMhz / 5000.0, 0, 1) : 0, Theme.Hex("#7C9CFF"));
+                    break;
+                }
+                case "metric:cpu_temp":
+                {
+                    double? ct = _hardware.CpuTemperatureC;
+                    Color tc = ct >= 85 ? Red : ct >= 75 ? Orange : Theme.Hex("#FFCE73");
+                    string sub = ct.HasValue ? (_hardware.SensorNote.Contains("ACPI") ? "ACPI 热区读数 · 非核心传感器" : "硬件传感器温度") : "温度传感器不可用";
+                    PaintMetric(g, x, y, w, h, "CPU 温度", ct.HasValue ? $"{ct.Value:0}°C" : "—", sub, ct.HasValue ? (float)Math.Clamp(ct.Value / 100.0, 0, 1) : 0, tc);
+                    break;
+                }
+                case "metric:gpu_util":
+                    PaintMetric(g, x, y, w, h, "显卡占用率", _gpu.Available ? $"{_gpu.Utilization:0}%" : "—", _gpu.Available ? "RTX 独立显卡实时占用" : "未检测到 NVIDIA 显卡", _gpu.Available ? (float)Math.Clamp(_gpu.Utilization / 100.0, 0, 1) : 0, Theme.Hex("#4FC3F7"));
+                    break;
+                case "metric:gpu_vram":
+                {
+                    float frac = _gpu.Available && _gpu.TotalMb > 0 ? (float)(_gpu.UsedMb / _gpu.TotalMb) : 0;
+                    PaintMetric(g, x, y, w, h, "专用显存", _gpu.Available ? $"{_gpu.UsedMb / 1024.0:0.0} GB" : "—", _gpu.Available ? $"共 {_gpu.TotalMb / 1024.0:0.0} GB · 空闲 {_gpu.FreeMb / 1024.0:0.0} GB" : "显存数据不可用", frac, frac > 0.86f ? Orange : Mint);
+                    break;
+                }
+                case "metric:gpu_temp":
+                {
+                    Color tc = _gpu.TemperatureC >= 84 ? Red : _gpu.TemperatureC >= 74 ? Orange : Theme.Hex("#FFCE73");
+                    PaintMetric(g, x, y, w, h, "显卡温度", _gpu.Available ? $"{_gpu.TemperatureC:0}°C" : "—", _gpu.Available ? (_gpu.PowerW > 0 ? $"显卡功耗 {_gpu.PowerW:0.0} W" : "GPU 核心温度") : "温度数据不可用", _gpu.Available ? (float)Math.Clamp(_gpu.TemperatureC / 100.0, 0, 1) : 0, tc);
+                    break;
+                }
+                default:
+                {
+                    if (!id.StartsWith("fan:", StringComparison.OrdinalIgnoreCase)) break;
+                    FanSnapshot? fan = _hardware.Fans.FirstOrDefault(f => string.Equals("fan:" + f.Id, id, StringComparison.OrdinalIgnoreCase));
+                    if (fan == null) break;
+                    bool ok = fan.Rpm.HasValue;
+                    string val = ok ? $"{fan.Rpm!.Value:0} RPM" : "转速未知";
+                    string sub = ok ? $"硬件传感器 · {fan.Hardware}" : fan.Status;
+                    Color tone = ok ? (fan.Rpm!.Value >= 4800 ? Orange : Theme.Hex("#56D7E8")) : Subtle;
+                    PaintMetric(g, x, y, w, h, fan.Name, val, sub, ok ? (float)Math.Clamp(fan.Rpm!.Value / 6000.0, 0, 1) : 0, tone);
+                    break;
+                }
+            }
+        }
     }
 
     private static void PaintMetric(Graphics g, float x, float y, float w, float h, string label, string value, string sub, float fraction, Color color)
@@ -1576,7 +1845,7 @@ internal sealed class MainFormV4 : Form
         PaintSmallButton(g, SettingsDataRect, "打开数据目录", _hoverSettingsData);
         PaintSmallButton(g, SettingsUpdateRect, _checkingUpdate ? "检查中…" : _downloadingUpdate ? "正在更新…" : "检查更新", _hoverSettingsUpdate, enabled: !_checkingUpdate && !_busy && !_refreshing);
         using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 646, card.Right - 24, 646);
-        Theme.DrawText(g, "清场 GameClear  v0.7.1", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "清场 GameClear  v0.8.0", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "本地运行 · 不上传数据 · 可随时手动解除限制", FSmall, Muted, Theme.R(card.X + 36, 695, 620, 22), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "程序设置保存在当前用户的本地应用数据目录", FSmall, Subtle, Theme.R(card.Right - 390, 680, 354, 24), StringAlignment.Far, StringAlignment.Center, false, true);
     }
