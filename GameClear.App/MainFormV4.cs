@@ -88,7 +88,8 @@ internal sealed class MainFormV4 : Form
     private bool _noticeIsError, _justRestored, _exitingForElevation, _reallyExit, _hotkeyOk, _recoveryPromptScheduled, _startQueued;
     private DateTime _lastStartRequested = DateTime.MinValue;
     private int _programScroll, _hoverNav = -1, _hoverRow = -1, _hoverGuardOption = -1;
-    private bool _dragging;
+    private bool _dragging, _draggingProgramScroll, _hoverProgramScroll;
+    private float _programScrollThumbGrab;
     private Point _dragStartCursor, _dragStartLocation;
     private bool _hoverClose, _hoverMin, _hoverAction, _hoverViewAll, _hoverSettingsNav, _hoverRefresh, _hoverSelectAll, _hoverSettingsAdvanced;
     private bool _hoverMax;
@@ -762,8 +763,72 @@ internal sealed class MainFormV4 : Form
         return idx;
     }
 
+    private (RectangleF Track, RectangleF Thumb, int Max) ProgramScrollGeometry()
+    {
+        int visible = VisibleProgramRows();
+        int max = Math.Max(0, _scan.Programs.Count - visible);
+        if (_page != Page.Programs || visible <= 0 || max <= 0) return (RectangleF.Empty, RectangleF.Empty, 0);
+        var card = Theme.R(MainX, TopY, MainW, PageBottom - TopY);
+        var track = Theme.R(card.Right - 19, ProgramRowsTop + 4, 8, visible * 52 - 16);
+        float thumbHeight = Math.Max(46, track.Height * visible / (float)_scan.Programs.Count);
+        float range = Math.Max(0, track.Height - thumbHeight);
+        float fraction = Math.Clamp(_programScroll / (float)max, 0f, 1f);
+        return (track, new RectangleF(track.X, track.Y + range * fraction, track.Width, thumbHeight), max);
+    }
+
+    private bool IsProgramScrollHit(float x, float y)
+    {
+        var geometry = ProgramScrollGeometry();
+        if (geometry.Max <= 0) return false;
+        // Forgiving hit area around the visible grip; does not touch row selection.
+        return x >= geometry.Track.X - 12 && x <= geometry.Track.Right + 12
+            && y >= geometry.Track.Y - 6 && y <= geometry.Track.Bottom + 6;
+    }
+
+    private void ScrollProgramsFromThumbTop(float thumbTop, RectangleF track, RectangleF thumb, int max)
+    {
+        float range = track.Height - thumb.Height;
+        float fraction = range <= 0 ? 0 : Math.Clamp((thumbTop - track.Y) / range, 0f, 1f);
+        int next = (int)Math.Round(fraction * max);
+        if (next == _programScroll) return;
+        _programScroll = Math.Clamp(next, 0, max);
+        _hoverRow = -1;
+        Invalidate();
+    }
+
+    private void BeginProgramScrollDrag(float y)
+    {
+        var geometry = ProgramScrollGeometry();
+        if (geometry.Max <= 0) return;
+        _programScrollThumbGrab = y >= geometry.Thumb.Top && y <= geometry.Thumb.Bottom
+            ? y - geometry.Thumb.Y
+            : geometry.Thumb.Height / 2f;
+        _programScrollThumbGrab = Math.Clamp(_programScrollThumbGrab, 0, geometry.Thumb.Height);
+        _draggingProgramScroll = true;
+        _hoverProgramScroll = true;
+        _hoverRow = -1;
+        Capture = true;
+        Cursor = Cursors.SizeNS;
+        // Clicking the empty track centers the grip there; clicking the grip keeps the grab offset.
+        float top = Math.Clamp(y - _programScrollThumbGrab, geometry.Track.Y, geometry.Track.Bottom - geometry.Thumb.Height);
+        ScrollProgramsFromThumbTop(top, geometry.Track, geometry.Thumb, geometry.Max);
+        Invalidate();
+    }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
+        if (_draggingProgramScroll)
+        {
+            float pointerY = e.Y / Theme.Scale;
+            var geometry = ProgramScrollGeometry();
+            if (geometry.Max > 0)
+            {
+                float top = Math.Clamp(pointerY - _programScrollThumbGrab, geometry.Track.Y, geometry.Track.Bottom - geometry.Thumb.Height);
+                ScrollProgramsFromThumbTop(top, geometry.Track, geometry.Thumb, geometry.Max);
+            }
+            Cursor = Cursors.SizeNS;
+            return;
+        }
         if (_dragging)
         {
             // Use the global cursor position as the single source of truth.
@@ -799,16 +864,17 @@ internal sealed class MainFormV4 : Form
         bool hup = _page == Page.Settings && Hit(SettingsUpdateRect, x, y) && !_checkingUpdate && !_busy && !_refreshing;
         int hrw = _refreshing ? -1 : ProgramIndexAt(x, y);
         if (hrw >= 0 && _scan.Programs[hrw].Locked) hrw = -1;
-        bool changed = nav != _hoverNav || hc != _hoverClose || hm != _hoverMin || hx != _hoverMax || hs != _hoverSettingsNav || ha != _hoverAction || hgo != _hoverGuardOption || hv != _hoverViewAll || hr != _hoverRefresh || hslAll != _hoverSelectAll || hhl != _hoverHistoryLogs || hhd != _hoverHistoryData || hsl != _hoverSettingsLogs || hsd != _hoverSettingsData || hsg != _hoverSettingsGuard || hadv != _hoverSettingsAdvanced || hup != _hoverSettingsUpdate || hrw != _hoverRow;
-        _hoverNav = nav; _hoverClose = hc; _hoverMin = hm; _hoverMax = hx; _hoverSettingsNav = hs; _hoverAction = ha; _hoverGuardOption = hgo; _hoverViewAll = hv; _hoverRefresh = hr; _hoverSelectAll = hslAll; _hoverHistoryLogs = hhl; _hoverHistoryData = hhd; _hoverSettingsLogs = hsl; _hoverSettingsData = hsd; _hoverSettingsGuard = hsg; _hoverSettingsAdvanced = hadv; _hoverSettingsUpdate = hup; _hoverRow = hrw;
-        Cursor = (nav >= 0 || hc || hm || hx || hs || ha || hgo >= 0 || hv || hr || hslAll || hhl || hhd || hsl || hsd || hsg || hadv || hup || hrw >= 0) ? Cursors.Hand : Cursors.Default;
+        bool hps = IsProgramScrollHit(x, y);
+        bool changed = nav != _hoverNav || hc != _hoverClose || hm != _hoverMin || hx != _hoverMax || hs != _hoverSettingsNav || ha != _hoverAction || hgo != _hoverGuardOption || hv != _hoverViewAll || hr != _hoverRefresh || hslAll != _hoverSelectAll || hps != _hoverProgramScroll || hhl != _hoverHistoryLogs || hhd != _hoverHistoryData || hsl != _hoverSettingsLogs || hsd != _hoverSettingsData || hsg != _hoverSettingsGuard || hadv != _hoverSettingsAdvanced || hup != _hoverSettingsUpdate || hrw != _hoverRow;
+        _hoverNav = nav; _hoverClose = hc; _hoverMin = hm; _hoverMax = hx; _hoverSettingsNav = hs; _hoverAction = ha; _hoverGuardOption = hgo; _hoverViewAll = hv; _hoverRefresh = hr; _hoverSelectAll = hslAll; _hoverProgramScroll = hps; _hoverHistoryLogs = hhl; _hoverHistoryData = hhd; _hoverSettingsLogs = hsl; _hoverSettingsData = hsd; _hoverSettingsGuard = hsg; _hoverSettingsAdvanced = hadv; _hoverSettingsUpdate = hup; _hoverRow = hrw;
+        Cursor = hps ? Cursors.SizeNS : (nav >= 0 || hc || hm || hx || hs || ha || hgo >= 0 || hv || hr || hslAll || hhl || hhd || hsl || hsd || hsg || hadv || hup || hrw >= 0) ? Cursors.Hand : Cursors.Default;
         if (changed) Invalidate();
         base.OnMouseMove(e);
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
-        _hoverNav = -1; _hoverRow = -1; _hoverGuardOption = -1; _hoverClose = _hoverMin = _hoverMax = _hoverAction = _hoverViewAll = _hoverSettingsNav = _hoverRefresh = _hoverSelectAll = false;
+        _hoverNav = -1; _hoverRow = -1; _hoverGuardOption = -1; _hoverClose = _hoverMin = _hoverMax = _hoverAction = _hoverViewAll = _hoverSettingsNav = _hoverRefresh = _hoverSelectAll = _hoverProgramScroll = false;
         _hoverHistoryLogs = _hoverHistoryData = _hoverSettingsLogs = _hoverSettingsData = _hoverSettingsGuard = _hoverSettingsAdvanced = _hoverSettingsUpdate = false;
         Invalidate(); base.OnMouseLeave(e);
     }
@@ -834,6 +900,7 @@ internal sealed class MainFormV4 : Form
             {
                 if (Hit(RefreshRect, x, y)) { _ = ManualRefreshAsync(); return; }
                 if (Hit(SelectAllRect, x, y) && !_busy && !_refreshing) { ToggleSelectAllPrograms(); return; }
+                if (IsProgramScrollHit(x, y)) { BeginProgramScrollDrag(y); return; }
                 int row = ProgramIndexAt(x, y);
                 if (row >= 0) { ToggleProgram(_scan.Programs[row]); return; }
             }
@@ -865,6 +932,16 @@ internal sealed class MainFormV4 : Form
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
+        if (_draggingProgramScroll)
+        {
+            _draggingProgramScroll = false;
+            Capture = false;
+            _hoverProgramScroll = IsProgramScrollHit(e.X / Theme.Scale, e.Y / Theme.Scale);
+            Cursor = _hoverProgramScroll ? Cursors.SizeNS : Cursors.Default;
+            Invalidate();
+            base.OnMouseUp(e);
+            return;
+        }
         if (_dragging)
         {
             _dragging = false;
@@ -944,7 +1021,7 @@ internal sealed class MainFormV4 : Form
         else if (_hoverSettingsNav) Theme.FillRound(g, Theme.Hex("#29494A"), sr, 13);
         DrawNavIcon(g, 4, Theme.R(sr.X + 17, sr.Y + 12, 20, 20), sActive ? Mint : Theme.Hex("#B2CBC6"));
         Theme.DrawText(g, "设置", sActive ? FNavBold : FNav, sActive ? Ink : Theme.Hex("#B2CBC6"), Theme.R(sr.X + 48, sr.Y - 0.5f, 140, sr.Height), StringAlignment.Near, StringAlignment.Center, false, false);
-        Theme.DrawText(g, "v0.7.0", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "v0.7.1", FTinyRegular, A(Subtle, 210), Theme.R(28, VH - 30, 100, 18), StringAlignment.Near, StringAlignment.Center, false, false);
     }
 
     private static void DrawNavIcon(Graphics g, int kind, RectangleF r, Color c)
@@ -1351,14 +1428,12 @@ internal sealed class MainFormV4 : Form
             var st = ProgramStatus(p);
             Theme.DrawText(g, st.text, FRowBold, st.color, Theme.R(statusLeft, ry, 162, rh), StringAlignment.Far, StringAlignment.Center, false, true);
         }
-        int max = Math.Max(0, _scan.Programs.Count - visible);
-        if (max > 0)
+        var scrollbar = ProgramScrollGeometry();
+        if (scrollbar.Max > 0)
         {
-            var track = Theme.R(card.Right - 14, rowsTop + 4, 4, visible * 52 - 16);
-            Theme.FillRound(g, Theme.Hex("#203A3B"), track, 2);
-            float thumbH = Math.Max(34, track.Height * visible / (float)_scan.Programs.Count);
-            float pos = (track.Height - thumbH) * (_programScroll / (float)max);
-            Theme.FillRound(g, Theme.Hex("#628F88"), Theme.R(track.X, track.Y + pos, 4, thumbH), 2);
+            Theme.FillRound(g, Theme.Hex("#1C3637"), scrollbar.Track, 4);
+            Color thumbColor = _draggingProgramScroll ? Mint : _hoverProgramScroll ? Theme.Hex("#99DDCC") : Theme.Hex("#70A99E");
+            Theme.FillRound(g, thumbColor, scrollbar.Thumb, 4);
         }
     }
 
@@ -1501,7 +1576,7 @@ internal sealed class MainFormV4 : Form
         PaintSmallButton(g, SettingsDataRect, "打开数据目录", _hoverSettingsData);
         PaintSmallButton(g, SettingsUpdateRect, _checkingUpdate ? "检查中…" : _downloadingUpdate ? "正在更新…" : "检查更新", _hoverSettingsUpdate, enabled: !_checkingUpdate && !_busy && !_refreshing);
         using (var sep = new Pen(A(Color.White, 16), 1f)) g.DrawLine(sep, card.X + 24, 646, card.Right - 24, 646);
-        Theme.DrawText(g, "清场 GameClear  v0.7.0", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
+        Theme.DrawText(g, "清场 GameClear  v0.7.1", Theme.F(16, FontStyle.Bold), Theme.Hex("#D4E8E1"), Theme.R(card.X + 36, 665, 350, 26), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "本地运行 · 不上传数据 · 可随时手动解除限制", FSmall, Muted, Theme.R(card.X + 36, 695, 620, 22), StringAlignment.Near, StringAlignment.Center, false, false);
         Theme.DrawText(g, "程序设置保存在当前用户的本地应用数据目录", FSmall, Subtle, Theme.R(card.Right - 390, 680, 354, 24), StringAlignment.Far, StringAlignment.Center, false, true);
     }
